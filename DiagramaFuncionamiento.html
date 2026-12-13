@@ -1,0 +1,736 @@
+<title>Analizador de Logs de Dispensarios</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+:root{
+  --bg:#EDF1EF; --surface:#FFFFFF; --surface-2:#F5F8F6; --ink:#15201E; --muted:#5A6A66; --line:#D2DBD8;
+  --accent:#0E6B66; --accent-soft:#D5ECE9; --amber:#A86B07; --amber-soft:#FBEBCB;
+  --danger:#B4372B; --danger-soft:#F8DEDA; --ok:#2E7D4F; --ok-soft:#DCEFE2; --info:#3D5A8C; --info-soft:#DFE6F3;
+  --lcd:#1B2422; --lcd-ink:#F2B544;
+  --f-display:"Barlow Condensed","Arial Narrow",Arial,sans-serif;
+  --f-body:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;
+  --f-mono:"IBM Plex Mono",Consolas,"Courier New",monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --bg:#0E1413; --surface:#151E1C; --surface-2:#1A2523; --ink:#E3ECE9; --muted:#93A5A0; --line:#28352F;
+    --accent:#4CC0B4; --accent-soft:#163B37; --amber:#E7B04A; --amber-soft:#3A2D12;
+    --danger:#E5735F; --danger-soft:#3D1D19; --ok:#62C48E; --ok-soft:#173224; --info:#8EA9DA; --info-soft:#1C263A;
+    --lcd:#0A0F0E; --lcd-ink:#F2B544;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0E1413; --surface:#151E1C; --surface-2:#1A2523; --ink:#E3ECE9; --muted:#93A5A0; --line:#28352F;
+  --accent:#4CC0B4; --accent-soft:#163B37; --amber:#E7B04A; --amber-soft:#3A2D12;
+  --danger:#E5735F; --danger-soft:#3D1D19; --ok:#62C48E; --ok-soft:#173224; --info:#8EA9DA; --info-soft:#1C263A;
+  --lcd:#0A0F0E; --lcd-ink:#F2B544;
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.55;padding-inline:16px;padding-block:0 64px}
+.wrap{max-width:1080px;margin:0 auto}
+h1,h2,h3{font-family:var(--f-display);font-weight:700;letter-spacing:.01em;text-wrap:balance;margin:0;line-height:1.1}
+h1{font-size:clamp(34px,6vw,54px)}
+h2{font-size:30px}
+h3{font-size:21px;font-weight:600}
+p{margin:0}
+code,.mono{font-family:var(--f-mono);font-size:.88em}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.eyebrow{font-family:var(--f-mono);font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent)}
+.muted{color:var(--muted)}
+.scroll-x{overflow-x:auto;-webkit-overflow-scrolling:touch}
+
+/* Encabezado */
+header{padding-block:40px 28px;display:grid;gap:18px;border-bottom:1px solid var(--line)}
+header .lead{max-width:68ch;font-size:16.5px;color:var(--muted)}
+.facts{display:flex;flex-wrap:wrap;gap:8px}
+.fact{font-family:var(--f-mono);font-size:12px;padding:5px 10px;border:1px solid var(--line);border-radius:4px;background:var(--surface);color:var(--muted)}
+.fact b{color:var(--ink);font-weight:500}
+nav.toc{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13.5px}
+nav.toc a{color:var(--accent);text-decoration:none;border-bottom:1px dotted currentColor}
+
+section{padding-block:44px 8px;display:grid;gap:18px}
+.sec-head{display:grid;gap:6px;max-width:72ch}
+.sec-head p{color:var(--muted)}
+
+/* Panel genérico */
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:20px}
+
+/* Pipeline */
+.pipe{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:0;position:relative}
+.stage{position:relative;display:grid;gap:6px;justify-items:center;text-align:center;padding:14px 6px 12px;background:none;border:0;border-radius:6px}
+.stage .dot{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font-family:var(--f-display);font-size:22px;font-weight:700;background:var(--surface);border:2px solid var(--line);color:var(--muted);position:relative;z-index:1;transition:all .2s}
+.stage .lbl{font-family:var(--f-display);font-size:17px;font-weight:600;line-height:1.1}
+.stage .unit{font-family:var(--f-mono);font-size:10.5px;color:var(--muted)}
+.stage::before{content:"";position:absolute;top:37px;left:-50%;width:100%;height:2px;background:var(--line);z-index:0}
+.stage:first-child::before{display:none}
+.stage:hover .dot{border-color:var(--accent);color:var(--accent)}
+.stage[aria-pressed="true"] .dot{background:var(--accent);border-color:var(--accent);color:var(--surface)}
+.stage.done::before,.stage[aria-pressed="true"]::before{background:var(--accent)}
+.stage.done .dot{border-color:var(--accent);color:var(--accent)}
+.stage-detail{display:grid;grid-template-columns:1.4fr 1fr;gap:24px;margin-top:8px;border-top:1px solid var(--line);padding-top:18px}
+.stage-detail ul{margin:8px 0 0;padding-left:18px;display:grid;gap:6px}
+.stage-detail .where{display:grid;gap:8px;align-content:start}
+.where .tag{font-family:var(--f-mono);font-size:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:4px;padding:6px 9px}
+.where .tag span{color:var(--muted);display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.08em}
+.pipe-nav{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+.btn{border:1px solid var(--line);background:var(--surface-2);border-radius:5px;padding:7px 14px;font-size:13.5px}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--surface)}
+.btn.primary:hover{filter:brightness(1.08);color:var(--surface)}
+.btn:disabled{opacity:.45;cursor:default}
+
+/* Clasificación */
+.classify{display:grid;grid-template-columns:1fr 1.3fr;gap:20px}
+.files{display:grid;gap:8px;align-content:start}
+.file-btn{display:grid;gap:2px;text-align:left;background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+.file-btn .n{font-family:var(--f-mono);font-size:13px;font-weight:500;word-break:break-all}
+.file-btn .h{font-size:12.5px;color:var(--muted)}
+.file-btn[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft)}
+.rules{display:grid;gap:8px;counter-reset:r}
+.rule{display:grid;grid-template-columns:28px 1fr;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--surface);transition:all .2s}
+.rule .k{font-family:var(--f-display);font-weight:700;font-size:20px;color:var(--muted);line-height:1}
+.rule .t{font-size:14px}
+.rule .t small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+.rule.hit{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.rule.hit .k{color:var(--accent)}
+.rule.pass{opacity:.5}
+.verdict{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 14px;border-radius:6px;font-size:14px}
+.verdict.ok{background:var(--ok-soft);color:var(--ok)}
+.verdict.no{background:var(--danger-soft);color:var(--danger)}
+.verdict b{font-family:var(--f-display);font-size:18px;letter-spacing:.02em}
+.verdict span{color:var(--ink)}
+
+/* Lectura de líneas */
+.reader{display:grid;grid-template-columns:1.25fr 1fr;gap:20px}
+.log{background:var(--lcd);border-radius:8px;padding:10px 0;font-family:var(--f-mono);font-size:12.5px;color:#C9D6D2;overflow-x:auto}
+.log-line{display:grid;grid-template-columns:34px auto;gap:8px;padding:4px 12px;border:0;background:none;text-align:left;width:100%;white-space:pre;color:inherit;font-family:inherit;font-size:inherit;border-left:3px solid transparent}
+.log-line .ln{color:#5E716C;text-align:right}
+.log-line .ts{color:#7FC9BF}
+.log-line:hover{background:rgba(255,255,255,.05)}
+.log-line[aria-pressed="true"]{background:rgba(242,181,68,.12);border-left-color:var(--lcd-ink)}
+.log-line[aria-pressed="true"] .rest{color:var(--lcd-ink)}
+.anatomy{display:grid;gap:12px;align-content:start}
+.anatomy .row{display:grid;gap:3px}
+.anatomy .row span{font-family:var(--f-mono);font-size:10.5px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}
+.anatomy .row div{font-size:14px}
+.anatomy .row .mono{background:var(--surface-2);border:1px solid var(--line);border-radius:4px;padding:6px 8px;word-break:break-all}
+.chip{display:inline-block;font-family:var(--f-mono);font-size:11.5px;padding:2px 8px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line)}
+.chip.err{background:var(--danger-soft);color:var(--danger);border-color:transparent}
+.chip.warn{background:var(--amber-soft);color:var(--amber);border-color:transparent}
+.chip.ok{background:var(--ok-soft);color:var(--ok);border-color:transparent}
+.chip.info{background:var(--info-soft);color:var(--info);border-color:transparent}
+.chip.acc{background:var(--accent-soft);color:var(--accent);border-color:transparent}
+
+/* Traslape */
+.overlap{display:grid;gap:10px}
+.ov-track{position:relative;height:30px;border-radius:4px;background:var(--surface-2);border:1px solid var(--line)}
+.ov-bar{position:absolute;top:4px;bottom:4px;border-radius:3px;display:flex;align-items:center;padding-inline:8px;font-family:var(--f-mono);font-size:11.5px;color:var(--surface);white-space:nowrap;overflow:hidden;transition:all .5s}
+.ov-a{background:var(--accent)}
+.ov-b{background:var(--amber)}
+.ov-cut{position:absolute;top:4px;bottom:4px;border-radius:3px;background:repeating-linear-gradient(135deg,var(--danger) 0 5px,transparent 5px 10px);opacity:.55;transition:opacity .4s}
+.ov-legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13px;color:var(--muted);align-items:center}
+
+/* Máquina de estados */
+.sm-wrap{display:grid;grid-template-columns:1.55fr 1fr;gap:20px}
+.sm svg{width:100%;min-width:640px;height:auto;display:block}
+.sm .node rect{fill:var(--surface-2);stroke:var(--line);stroke-width:1.5;transition:all .3s}
+.sm .node text{fill:var(--ink);font-family:var(--f-display);font-size:17px;font-weight:600}
+.sm .node .code{fill:var(--muted);font-family:var(--f-mono);font-size:11px;font-weight:400}
+.sm .node.on rect{fill:var(--accent);stroke:var(--accent)}
+.sm .node.on text{fill:var(--surface)}
+.sm .node.seen rect{stroke:var(--accent)}
+.sm .edge{stroke:var(--line);stroke-width:2;fill:none}
+.sm .edge.on{stroke:var(--accent)}
+.sm .elabel{fill:var(--muted);font-family:var(--f-mono);font-size:10.5px}
+.sm .side rect{fill:var(--danger-soft);stroke:var(--danger);stroke-dasharray:4 3}
+.sm .side text{fill:var(--danger)}
+.sm .side .code{fill:var(--danger)}
+.narr{min-height:92px;display:grid;gap:6px;align-content:start;border-left:3px solid var(--accent);padding:4px 0 4px 14px;margin-top:14px}
+.narr .ev{font-family:var(--f-mono);font-size:12.5px;color:var(--muted);word-break:break-all}
+.sm-ctrl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+.sm-ctrl label{display:flex;align-items:center;gap:6px;font-size:13.5px;margin-left:auto;cursor:pointer}
+.ficha{display:grid;gap:0;align-content:start;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
+.ficha-h{background:var(--lcd);color:var(--lcd-ink);padding:12px 14px;display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.ficha-h b{font-family:var(--f-display);font-size:22px;letter-spacing:.04em}
+.ficha-h span{font-family:var(--f-mono);font-size:12px;color:#9DB1AC}
+.ficha dl{margin:0;display:grid;grid-template-columns:auto 1fr}
+.ficha dt,.ficha dd{margin:0;padding:6px 14px;border-top:1px solid var(--line);font-size:13.5px}
+.ficha dt{color:var(--muted)}
+.ficha dd{text-align:right;font-family:var(--f-mono);font-variant-numeric:tabular-nums;font-size:13px}
+.ficha dd.new{animation:flash 1s ease}
+@keyframes flash{from{background:var(--amber-soft)}to{background:transparent}}
+.ficha .alert-row{padding:10px 14px;border-top:1px solid var(--line);display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:13px}
+
+/* Alertas e incidencias */
+.two{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-family:var(--f-mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:500}
+td:first-child{white-space:nowrap}
+.inc-groups{display:grid;gap:14px}
+.inc-g h3{font-size:17px;margin-bottom:6px}
+.inc-g .chips{display:flex;flex-wrap:wrap;gap:6px}
+
+/* Marcas */
+.brands{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.brand{border:1px solid var(--line);border-radius:6px;padding:12px;background:var(--surface);display:grid;gap:4px}
+.brand .c{font-family:var(--f-display);font-size:30px;font-weight:700;color:var(--accent);line-height:1}
+.brand .n{font-family:var(--f-display);font-size:19px;font-weight:600}
+.brand .m{font-family:var(--f-mono);font-size:11px;color:var(--muted)}
+.brand .l{font-size:12px;color:var(--muted)}
+.brand.no{background:var(--surface-2);border-style:dashed}
+.brand.no .c{color:var(--muted)}
+
+/* Mapa de pantalla */
+.ui-wrap{display:grid;grid-template-columns:1.6fr 1fr;gap:20px}
+.mock{min-width:600px;border:1px solid var(--line);border-radius:6px;overflow:hidden;font-size:11.5px;background:var(--surface-2)}
+.mock .titlebar{background:var(--lcd);color:#C9D6D2;padding:5px 10px;font-family:var(--f-mono);font-size:11px}
+.zone{position:relative;cursor:pointer;outline-offset:-2px;transition:background .2s}
+.zone:hover{background:var(--accent-soft)}
+.zone.sel{background:var(--accent-soft);box-shadow:inset 0 0 0 2px var(--accent)}
+.zone .pin{position:absolute;top:3px;right:4px;width:18px;height:18px;border-radius:50%;background:var(--accent);color:var(--surface);font-family:var(--f-display);font-weight:700;font-size:12px;display:grid;place-items:center}
+.m-row{display:flex;gap:5px;align-items:center;padding:7px 28px 7px 8px;border-bottom:1px solid var(--line);flex-wrap:nowrap}
+.m-btn{border:1px solid var(--line);background:var(--surface);border-radius:3px;padding:2px 6px;white-space:nowrap}
+.m-in{flex:1;border:1px solid var(--line);background:var(--surface);border-radius:3px;padding:2px 6px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:60px}
+.m-kpi{margin-left:auto;font-family:var(--f-mono);font-size:10.5px;color:var(--accent);white-space:nowrap}
+.m-body{display:grid;grid-template-columns:1.5fr 1fr}
+.m-tabs{display:flex;gap:2px;padding:6px 8px 0;border-bottom:1px solid var(--line)}
+.m-tab{padding:3px 8px;border:1px solid var(--line);border-bottom:0;border-radius:3px 3px 0 0;background:var(--surface);white-space:nowrap}
+.m-tab.act{font-weight:600;color:var(--accent)}
+.m-grid{padding:6px 28px 8px 8px;display:grid;gap:2px;font-family:var(--f-mono);font-size:10.5px}
+.m-grid div{display:grid;grid-template-columns:22px 26px 54px 50px 56px 1fr;gap:4px;padding:2px 4px;background:var(--surface);border-radius:2px;white-space:nowrap}
+.m-grid div.hdr{background:none;color:var(--muted)}
+.m-grid div.al{background:var(--danger-soft);color:var(--danger)}
+.m-grid div.foc{outline:1px solid var(--accent)}
+.m-detail{border-left:1px solid var(--line);display:grid;grid-template-rows:auto 1fr}
+.m-ficha{padding:6px 28px 8px 8px;font-family:var(--f-mono);font-size:10.5px;display:grid;gap:2px;border-bottom:1px solid var(--line)}
+.m-status{display:grid;grid-template-columns:.6fr 1.4fr 1.2fr .8fr;border-top:1px solid var(--line);font-family:var(--f-mono);font-size:10px;color:var(--muted)}
+.m-status span{padding:4px 6px;border-right:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ui-info{display:grid;gap:10px;align-content:start}
+.ui-info ul{margin:0;padding-left:18px;display:grid;gap:5px;font-size:14px}
+
+/* Unidades */
+.units{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+.u{border:1px solid var(--line);border-radius:6px;padding:12px 14px;background:var(--surface);display:grid;gap:6px;align-content:start}
+.u .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.u .top b{font-family:var(--f-mono);font-size:13px;font-weight:500}
+.u .top span{font-family:var(--f-mono);font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.u .bar{height:4px;border-radius:2px;background:var(--surface-2);overflow:hidden}
+.u .bar i{display:block;height:100%;background:var(--accent)}
+.u p{font-size:13.5px;color:var(--muted)}
+.u.parser .bar i{background:var(--amber)}
+
+footer{margin-top:48px;padding-top:18px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+
+@media (max-width:860px){
+  .classify,.reader,.sm-wrap,.two,.ui-wrap,.stage-detail{grid-template-columns:1fr}
+  .pipe{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:6px}
+  .stage:nth-child(5)::before{display:none}
+}
+@media (max-width:480px){
+  .pipe{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .stage:nth-child(5)::before{display:block}
+  .stage:nth-child(4)::before,.stage:nth-child(7)::before{display:none}
+  .stage .unit{display:none}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+
+<div class="wrap">
+<header>
+  <div class="eyebrow">IGAS · Herramienta de diagnóstico · Delphi 7</div>
+  <h1>Analizador de Logs de Dispensarios</h1>
+  <p class="lead">Toma los archivos <code>LogDisp*.txt</code> que genera el driver de dispensarios en la estación, reconstruye cada venta a partir de las tramas de comunicación con la consola y señala lo que salió mal: resets, errores de checksum, pérdida de comunicación, presets rechazados o diferencias contra el totalizador.</p>
+  <div class="facts">
+    <span class="fact"><b>7</b> marcas de dispensario</span>
+    <span class="fact"><b>11</b> unidades .pas</span>
+    <span class="fact"><b>≈11,400</b> líneas de código</span>
+    <span class="fact">Grids <b>DevExpress</b></span>
+    <span class="fact">Entrada: carpeta · .rar · .zip · .7z · .txt</span>
+    <span class="fact">Salida: pantalla · Excel · CSV</span>
+  </div>
+  <nav class="toc" aria-label="Contenido">
+    <a href="#recorrido">Recorrido completo</a>
+    <a href="#archivos">Qué archivos se analizan</a>
+    <a href="#lineas">Cómo se lee cada línea</a>
+    <a href="#venta">Vida de una venta</a>
+    <a href="#alertas">Alertas e incidencias</a>
+    <a href="#marcas">Marcas</a>
+    <a href="#pantalla">La pantalla</a>
+    <a href="#codigo">El código</a>
+  </nav>
+</header>
+
+<!-- 1. Recorrido -->
+<section id="recorrido">
+  <div class="sec-head">
+    <div class="eyebrow">1 · Visión general</div>
+    <h2>Del archivo de log a la ficha de venta</h2>
+    <p>El análisis pasa por siete etapas, siempre en este orden. Haz clic en cada una para ver qué hace y en qué parte del código vive.</p>
+  </div>
+  <div class="panel">
+    <div class="pipe" id="pipe" role="group" aria-label="Etapas del análisis"></div>
+    <div class="stage-detail" id="stageDetail"></div>
+    <div class="pipe-nav">
+      <button class="btn" id="pipePrev" type="button">← Anterior</button>
+      <button class="btn primary" id="pipeNext" type="button">Siguiente →</button>
+    </div>
+  </div>
+</section>
+
+<!-- 2. Clasificación -->
+<section id="archivos">
+  <div class="sec-head">
+    <div class="eyebrow">2 · Filtro de entrada</div>
+    <h2>¿Qué archivos se analizan y cuáles se ignoran?</h2>
+    <p>En la carpeta de logs conviven archivos de distintos procesos. <code>TOrigenLogs</code> lee el inicio de cada <code>.txt</code> (hasta tener fecha, módulo y unas 20 líneas con hora) y aplica estas reglas en orden. La primera que coincide decide. Elige un archivo de ejemplo:</p>
+  </div>
+  <div class="panel classify">
+    <div class="files" id="files" role="group" aria-label="Archivos de ejemplo"></div>
+    <div style="display:grid;gap:10px;align-content:start">
+      <div class="rules" id="rules"></div>
+      <div class="verdict" id="verdict"></div>
+    </div>
+  </div>
+  <p class="muted" style="font-size:13.5px">Los archivos ignorados no se pierden: aparecen en la pestaña <b>Incidencias y Diagnóstico</b> como «Archivo Ignorado» con el motivo. Los analizables se ordenan por su primera fecha y hora, y el nombre desempata.</p>
+</section>
+
+<!-- 3. Lectura de líneas -->
+<section id="lineas">
+  <div class="sec-head">
+    <div class="eyebrow">3 · Lectura</div>
+    <h2>Cómo se lee cada línea</h2>
+    <p><code>TParserBase.AnalizarArchivos</code> recorre los archivos línea por línea. Separa la fecha y hora del resto del texto y le entrega ambos al parser de la marca, que decide qué significa. Haz clic en una línea del log de ejemplo (marca WAYNE, tramas abreviadas):</p>
+  </div>
+  <div class="reader">
+    <div class="log" id="log" role="group" aria-label="Log de ejemplo"></div>
+    <div class="panel anatomy" id="anatomy"></div>
+  </div>
+
+  <div class="panel overlap">
+    <h3>Archivos que se enciman</h3>
+    <p class="muted" style="font-size:14px;max-width:72ch">Los <code>LogDisp*.txt</code> guardan un búfer rodante, así que el inicio de un archivo repite el final del anterior. Para no contar dos veces la misma venta, al abrir cada archivo se saltan las líneas con hora menor o igual a la última ya leída.</p>
+    <div class="ov-track"><div class="ov-bar ov-a" style="left:2%;width:58%">LogDisp_1.txt · 00:00 → 14:20</div></div>
+    <div class="ov-track"><div class="ov-cut" id="ovCut" style="left:40%;width:20%"></div><div class="ov-bar ov-b" id="ovB" style="left:40%;width:58%">LogDisp_2.txt · 11:10 → 23:59</div></div>
+    <div class="ov-legend">
+      <span><span class="chip" style="background:repeating-linear-gradient(135deg,var(--danger) 0 5px,transparent 5px 10px);opacity:.6">&nbsp;&nbsp;&nbsp;&nbsp;</span> líneas repetidas que se omiten</span>
+      <button class="btn" id="ovBtn" type="button" style="margin-left:auto">Aplicar el corte</button>
+    </div>
+  </div>
+</section>
+
+<!-- 4. Venta -->
+<section id="venta">
+  <div class="sec-head">
+    <div class="eyebrow">4 · Reconstrucción</div>
+    <h2>La vida de una venta</h2>
+    <p>Cada parser lleva una pequeña máquina de estados por posición de carga. Cuando la posición empieza a despachar, abre una <code>TVenta</code>; con las tramas siguientes la va llenando y, al terminar, la cierra. Reproduce una venta con preset de $200 en la posición 3:</p>
+  </div>
+  <div class="sm-wrap">
+    <div class="panel">
+      <div class="scroll-x sm" id="sm"></div>
+      <div class="narr" id="narr" aria-live="polite"></div>
+      <div class="sm-ctrl">
+        <button class="btn" id="smReset" type="button">Reiniciar</button>
+        <button class="btn primary" id="smStep" type="button">Siguiente evento →</button>
+        <button class="btn" id="smPlay" type="button">▶ Reproducir</button>
+        <label><input type="checkbox" id="smFault"> Simular checksum inválido</label>
+      </div>
+    </div>
+    <div class="ficha" id="ficha"></div>
+  </div>
+  <p class="muted" style="font-size:13.5px;max-width:80ch">Los estados y números son los del protocolo WAYNE; cada marca tiene su propio protocolo, pero todas llenan la misma <code>TVenta</code>. Si un preset (<code>OCC</code> importe / <code>OCL</code> litros) llega más de 5 minutos antes de que arranque la venta, ya no se le aplica. Si un archivo termina con la venta abierta, queda marcada «En curso al final del log».</p>
+</section>
+
+<!-- 5. Alertas -->
+<section id="alertas">
+  <div class="sec-head">
+    <div class="eyebrow">5 · Diagnóstico</div>
+    <h2>Alertas de venta e incidencias</h2>
+    <p>Hay dos niveles. Las <b>alertas</b> son banderas dentro de una venta: si tiene al menos una, su fila se pinta en el grid y entra al filtro «Solo con alertas». Las <b>incidencias</b> son eventos sueltos de la estación (con posición, severidad, archivo y línea) que se listan en su propia pestaña.</p>
+  </div>
+  <div class="two">
+    <div class="panel scroll-x">
+      <h3 style="margin-bottom:8px">Alertas de una venta</h3>
+      <table>
+        <thead><tr><th>Texto en grid</th><th>Cuándo aparece</th></tr></thead>
+        <tbody>
+          <tr><td><span class="chip warn">A1 Corregido</span></td><td>El fin de venta se tuvo que corregir con una trama posterior.</td></tr>
+          <tr><td><span class="chip err">Dif. Tot.</span></td><td>El volumen del totalizador difiere del mostrado en el display por más de 0.015 L.</td></tr>
+          <tr><td><span class="chip warn">Checksum</span></td><td>Durante la venta llegó una trama con BCC o checksum inválido.</td></tr>
+          <tr><td><span class="chip err">Reset</span></td><td>El driver se reinició (INITIALIZE) mientras la venta seguía abierta.</td></tr>
+          <tr><td><span class="chip err">Sin Com.</span></td><td>Se perdió la comunicación con la posición durante la venta.</td></tr>
+          <tr><td><span class="chip info">Inic. previo</span></td><td>La venta ya venía cargando cuando empezó el log; falta su inicio.</td></tr>
+          <tr><td><span class="chip info">En curso</span></td><td>El log terminó antes de que la venta cerrara.</td></tr>
+          <tr><td><span class="chip ok">OK - FINV</span></td><td>Sin alertas; muestra cómo cerró (FINV, Trama A Final, Guarda Venta…).</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="panel inc-groups">
+      <h3>Tipos de incidencia que detectan los parsers</h3>
+      <div class="inc-g"><h3>Comunicación</h3><div class="chips"><span class="chip err">Sin Comunicacion</span><span class="chip err">Paro Total</span><span class="chip warn">Sin Respuesta Estatus</span><span class="chip warn">NAK Consola</span><span class="chip warn">NAK Protocolo</span><span class="chip warn">Error Checksum</span></div></div>
+      <div class="inc-g"><h3>Driver y dispensario</h3><div class="chips"><span class="chip err">Reset</span><span class="chip err">Error Driver</span><span class="chip err">Error Dispensario</span><span class="chip warn">Reinicializacion</span><span class="chip warn">Estatus Inesperado</span><span class="chip warn">Posicion No Mapeada</span><span class="chip warn">Sin Posicion Configurada</span></div></div>
+      <div class="inc-g"><h3>Venta</h3><div class="chips"><span class="chip warn">Fin Venta Corregido</span><span class="chip warn">Recuperacion Venta</span><span class="chip warn">Transaccion Abierta</span><span class="chip warn">Sale End Cerrado</span><span class="chip warn">Importe Desbordado</span><span class="chip warn">Desautorizacion</span><span class="chip warn">Reautorizacion</span><span class="chip warn">Error FINV</span></div></div>
+      <div class="inc-g"><h3>Preset</h3><div class="chips"><span class="chip warn">Preset Rechazado</span><span class="chip warn">Preset Excedido</span><span class="chip warn">Error Detener Preset</span><span class="chip warn">Rechazo 66 66</span></div></div>
+      <div class="inc-g"><h3>Totalizadores</h3><div class="chips"><span class="chip err">Diferencia Volumen</span><span class="chip warn">Error Totalizador</span><span class="chip warn">Totales Incorrectos</span><span class="chip warn">Totales Estimados</span><span class="chip warn">Advertencia Totales</span></div></div>
+      <div class="inc-g"><h3>Archivos</h3><div class="chips"><span class="chip info">Archivo Ignorado</span></div></div>
+      <p class="muted" style="font-size:12.5px">Cada marca detecta solo las que aplican a su protocolo. La severidad (Info, Advertencia, Error) la fija el parser en cada caso.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 6. Marcas -->
+<section id="marcas">
+  <div class="sec-head">
+    <div class="eyebrow">6 · Parsers</div>
+    <h2>Marcas soportadas</h2>
+    <p>La marca se detecta sola con la línea <code>Modulo: UIGAS…</code> que escribe el driver. Si no aparece, se elige a mano en la lista <b>Marca</b>. Con la marca, <code>CrearParserPorMarca</code> crea el parser correspondiente; todos heredan de <code>TParserBase</code>.</p>
+  </div>
+  <div class="brands" id="brands"></div>
+</section>
+
+<!-- 7. Pantalla -->
+<section id="pantalla">
+  <div class="sec-head">
+    <div class="eyebrow">7 · Uso</div>
+    <h2>La pantalla, zona por zona</h2>
+    <p>Haz clic en cada zona numerada de la maqueta para ver qué contiene y cómo se usa.</p>
+  </div>
+  <div class="ui-wrap">
+    <div class="scroll-x">
+      <div class="mock" id="mock">
+        <div class="titlebar">Analizador de Logs de Dispensarios - IGAS  [WAYNE - Logs_Estacion.rar]</div>
+        <div class="zone m-row" data-z="1" tabindex="0"><span class="pin">1</span><span class="m-btn">Abrir Carpeta...</span><span class="m-btn">Abrir Comprimido...</span><span class="m-in">C:\Logs\Logs_Estacion.rar</span><span>Marca:</span><span class="m-btn">1 - WAYNE ▾</span><span class="m-btn"><b>Analizar</b></span></div>
+        <div class="zone m-row" data-z="2" tabindex="0"><span class="pin">2</span><span>Posición:</span><span class="m-btn">Todas ▾</span><span>Tipo:</span><span class="m-btn">Todas ▾</span><span>Horario:</span><span class="m-btn">00:00</span>a<span class="m-btn">23:59</span><span>☐ Solo con alertas</span><span class="m-kpi">Ventas: 412 | Directas: 290 | Preset: 122 | Alertas: 9 | Resets: 1</span></div>
+        <div class="zone" data-z="7" tabindex="0" style="padding:6px 28px 6px 8px;border-bottom:1px solid var(--line);display:flex;gap:6px;justify-content:flex-end"><span class="pin">7</span><span class="m-btn">Exportar Excel</span><span class="m-btn">Exportar CSV</span></div>
+        <div class="m-body">
+          <div class="zone" data-z="3" tabindex="0"><span class="pin">3</span>
+            <div class="m-tabs"><span class="m-tab act">Ventas Detectadas (412)</span><span class="m-tab">Resumen por Posición</span><span class="m-tab">Incidencias</span></div>
+            <div class="m-grid">
+              <div class="hdr"><span>Id</span><span>Pos</span><span>Inicio</span><span>Tipo</span><span>Litros</span><span>Alertas</span></div>
+              <div><span>87</span><span>2</span><span>04:31:02</span><span>Directa</span><span>31.204</span><span>OK - FINV</span></div>
+              <div class="foc"><span>88</span><span>3</span><span>04:35:20</span><span>Preset $</span><span>9.528</span><span>OK - FINV</span></div>
+              <div class="al"><span>89</span><span>5</span><span>04:36:47</span><span>Directa</span><span>18.950</span><span>Checksum</span></div>
+              <div><span>90</span><span>1</span><span>04:40:11</span><span>Preset L</span><span>20.000</span><span>OK - FINV</span></div>
+            </div>
+          </div>
+          <div class="m-detail">
+            <div class="zone m-ficha" data-z="4" tabindex="0"><span class="pin">4</span><b>Ficha de Venta #88</b><span>Pos 3 · Mang 2 · Preset $200.00</span><span>9.528 L · $200.00 · 20.99</span><span>Dur 01:12 · Tot Δ 0.002</span></div>
+            <div class="zone" data-z="5" tabindex="0"><span class="pin">5</span>
+              <div class="m-tabs"><span class="m-tab act">Cambios de Estado</span><span class="m-tab">Totales y Comandos</span><span class="m-tab">Tramas</span></div>
+              <div class="m-grid" style="font-size:10px"><span>04:35:12 Disponible → Llamando</span><span>04:35:15 Llamando → Autorizado</span><span>04:35:20 Autorizado → Cargando</span><span>04:36:32 Cargando → Fin de Venta</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="zone m-status" data-z="6" tabindex="0" style="padding-right:24px"><span>Listo</span><span>14 archivos (3 ignorados, 1,284,903 líneas) en 6.41 s</span><span>Rango: 11/Dic/2026 00:00:02 - 23:59:58</span><span>WAYNE v4.3.2.1</span><span class="pin">6</span></div>
+      </div>
+    </div>
+    <div class="panel ui-info" id="uiInfo" aria-live="polite"></div>
+  </div>
+</section>
+
+<!-- 8. Código -->
+<section id="codigo">
+  <div class="sec-head">
+    <div class="eyebrow">8 · Estructura</div>
+    <h2>El código por unidad</h2>
+    <p>La barra indica el tamaño relativo de cada unidad. Las de color ámbar son los parsers de marca, que concentran la mayor parte del código.</p>
+  </div>
+  <div class="units" id="units"></div>
+</section>
+
+<footer>Generado a partir del código fuente de <code>AnalizadorLogsDispensarios</code> (diciembre de 2026). Las líneas de log, nombres de archivo y cifras de la maqueta son ejemplos ilustrativos.</footer>
+</div>
+
+<script>
+(function(){
+const $ = s => document.querySelector(s);
+const el = (tag, attrs, html) => { const e = document.createElement(tag); if (attrs) for (const k in attrs) e.setAttribute(k, attrs[k]); if (html != null) e.innerHTML = html; return e; };
+
+/* ---------- 1. Recorrido ---------- */
+const STAGES = [
+  {t:'Entrada', u:'UPrincipal', d:'El usuario indica dónde están los logs.',
+   b:['Botón <b>Abrir Carpeta</b> o <b>Abrir Comprimido</b> (.rar, .zip, .7z).','También puede arrastrar sobre la ventana una carpeta, un comprimido o varios .txt.','Si el .exe se abre con rutas como parámetros, las carga al iniciar sin preguntar.','Al cargar un origen nuevo el análisis se ejecuta solo.'],
+   w:[['Unidad','UPrincipal.pas'],['Entradas','BtnCarpetaClick · BtnComprimidoClick · WMDropFiles · WMCargarInicial'],['Reparte a','CargarListaRutas']]},
+  {t:'Origen', u:'UOrigenLogs', d:'Junta todos los .txt y, si es comprimido, primero lo descomprime.',
+   b:['Los comprimidos se extraen a una carpeta temporal <code>%TEMP%\\AnalizadorLogs_…</code> que se borra después.','Para .rar intenta primero <code>unrar.dll</code>; si no, busca UnRAR, WinRAR o 7-Zip.','Para .zip usa WinRAR o 7-Zip si existen; si no, PowerShell <code>Expand-Archive</code>.','Recorre las subcarpetas buscando todos los <code>.txt</code>.'],
+   w:[['Clase','TOrigenLogs'],['Métodos','CargarCarpeta · CargarComprimido · CargarArchivos'],['Apoyo','ExtraerConUnrarDll · ExtraerZipConShell']]},
+  {t:'Clasificar', u:'UOrigenLogs', d:'Revisa el inicio de cada archivo para separar los logs del driver de todo lo demás.',
+   b:['Detecta la primera fecha, la línea <code>Modulo:</code> y la versión del driver.','Cuenta qué tipo de líneas tiene: tramas del driver, mensajes de OpenGas/Bridge o cola de comandos.','Los que no sirven pasan a la lista de ignorados con su motivo (ver sección 2).','Ordena los analizables por fecha y hora de inicio.'],
+   w:[['Método','AnalizarMetadatosYOrdenar'],['Apoyo','ParsearTimestampLog · DetectarMarcaDesdeModulo · EsLineaComunicacionDriver'],['Resultado','Archivos · ArchivosIgnorados · MarcaDetectada']]},
+  {t:'Marca', u:'UParserBase', d:'Elige qué parser va a interpretar los logs.',
+   b:['En «Autodetectar» usa la marca del módulo encontrado (UIGASWAYNE → WAYNE, etc.).','Si no se pudo detectar, pide elegir la marca a mano.','KAIROS y TRITON se reconocen pero no tienen parser: se avisa y no se analiza.','La fábrica <code>CrearParserPorMarca</code> crea el objeto de la marca.'],
+   w:[['Tipo','TMarcaDriver (claves 1–6 y 9)'],['Fábrica','CrearParserPorMarca'],['Invoca','TFrmPrincipal.EjecutarAnalisis']]},
+  {t:'Leer', u:'UParserBase', d:'Recorre los archivos línea por línea, con lógica común a todas las marcas.',
+   b:['Separa la fecha/hora del resto de la línea (formatos <code>11/Dic/2026</code> y <code>11/12/2026</code>, con milisegundos).','Las líneas sin fecha heredan la hora de la última línea fechada.','Omite el tramo repetido al inicio de cada archivo (búfer rodante).','Lleva el rango de fechas, el total de líneas y la barra de progreso.'],
+   w:[['Método','TParserBase.AnalizarArchivos'],['Gancho','ProcesarLinea (lo implementa cada marca)'],['Ciclo','IniciarAnalisis → líneas → FinalizarAnalisis']]},
+  {t:'Interpretar', u:'UParser<Marca>', d:'El parser de la marca entiende el protocolo y reconstruye las ventas.',
+   b:['Mantiene el estado de cada posición: estatus, manguera, preset pendiente y venta activa.','Decodifica tramas seriales (valida BCC/checksum) y comandos de OpenGas (OCC, OCL, TOTAL, FINV…).','Abre, llena y cierra objetos <code>TVenta</code> con cambios de estado, comandos y tramas.','Registra incidencias con posición, severidad, archivo y número de línea.'],
+   w:[['Clases','TParserWayne · Bennett · Team · Pam · Hongyang · Gilbarco · Wayne2W'],['Base','TParserBase.RegistrarIncidencia'],['Al final','Ventas abiertas → «En curso al final del log»']]},
+  {t:'Mostrar', u:'UVentaModelo · UPrincipal', d:'El resultado se resume y se muestra en grids filtrables.',
+   b:['<code>CalcularResumenes</code> arma el resumen por posición: ventas por tipo, volumen, importe, alertas, resets.','Llena las pestañas Ventas, Resumen por Posición e Incidencias, más la ficha de detalle.','Los filtros (posición, tipo, horario, solo alertas) se aplican sin volver a leer los logs.','Exporta a Excel o CSV el grid de la pestaña activa.'],
+   w:[['Modelo','TResultadoAnalisis · TVenta · TIncidencia · TResumenPosicion'],['Pantalla','PoblarGrids · MostrarDetalleVenta · ActualizarKPIsYStatus'],['Exportar','ExportGridToExcel · ExportGridToText']]}
+];
+let stageIdx = 0;
+const pipe = $('#pipe');
+STAGES.forEach((s,i) => {
+  const b = el('button',{class:'stage',type:'button','aria-pressed':'false'},
+    `<span class="dot">${i+1}</span><span class="lbl">${s.t}</span><span class="unit">${s.u}</span>`);
+  b.addEventListener('click',() => showStage(i));
+  pipe.appendChild(b);
+});
+function showStage(i){
+  stageIdx = i;
+  [...pipe.children].forEach((b,j) => { b.setAttribute('aria-pressed', j===i ? 'true':'false'); b.classList.toggle('done', j<i); });
+  const s = STAGES[i];
+  $('#stageDetail').innerHTML =
+    `<div><div class="eyebrow">Etapa ${i+1} de ${STAGES.length}</div><h3 style="margin:4px 0 6px">${s.t}</h3><p>${s.d}</p><ul>${s.b.map(x=>`<li>${x}</li>`).join('')}</ul></div>
+     <div class="where">${s.w.map(([k,v])=>`<div class="tag"><span>${k}</span>${v}</div>`).join('')}</div>`;
+  $('#pipePrev').disabled = i===0;
+  $('#pipeNext').disabled = i===STAGES.length-1;
+}
+$('#pipePrev').addEventListener('click',() => stageIdx>0 && showStage(stageIdx-1));
+$('#pipeNext').addEventListener('click',() => stageIdx<STAGES.length-1 && showStage(stageIdx+1));
+showStage(0);
+
+/* ---------- 2. Clasificación ---------- */
+const RULES = [
+  {t:'Peticiones y respuestas', s:'El nombre empieza con LogDispPetRes, o tiene líneas de OpenGas/Bridge (DISPENSERS|, TANKS|, {"Estado":) y ninguna trama del driver.'},
+  {t:'Cola de comandos', s:'El nombre empieza con LogDispComandos, o tiene líneas con Folio: y Comando: y ninguna trama del driver.'},
+  {t:'Tiene línea «Modulo:»', s:'Se analiza solo si el módulo es de una marca soportada; si no (KAIROS, TRITON…), se ignora.'},
+  {t:'Sin módulo', s:'Se ignora si no tiene fechas, si es LogOG / LogPDisp o si no tiene tramas del driver. Si las tiene, se analiza.'}
+];
+const FILES = [
+  {n:'LogDisp20261211_01.txt', h:'Modulo: UIGASWAYNE | Version archivo: 4.3.2.1', r:2, ok:true, v:'Analizable · marca WAYNE v4.3.2.1'},
+  {n:'LogDispPetRes20261211.txt', h:'Peticiones y respuestas del servicio', r:0, ok:false, v:'Log de peticiones/respuestas (PetRes, no es log serial de driver)'},
+  {n:'LogDispComandos20261211.txt', h:'Folio: 1532 Comando: OCC 3 200', r:1, ok:false, v:'Log de cola de comandos (no es log de driver)'},
+  {n:'LogOG20261211.txt', h:'DISPENSERS|1|2|3…', r:0, ok:false, v:'Log de OpenGas/Bridge (no es log de driver)'},
+  {n:'LogDisp_Estacion2.txt', h:'Modulo: UIGASKAIROS | Version archivo: 2.1.0.4', r:2, ok:false, v:'Módulo no analizable (UIGASKAIROS)'},
+  {n:'LogDisp_viejo.txt', h:'Sin línea de módulo, pero con tramas R <STX>…', r:3, ok:true, v:'Analizable · la marca se elige a mano o sale de otro archivo'},
+  {n:'notas_tecnico.txt', h:'Texto libre, sin fecha y hora', r:3, ok:false, v:'Sin formato de log con fecha/hora'}
+];
+const rulesBox = $('#rules');
+RULES.forEach((r,i) => rulesBox.appendChild(el('div',{class:'rule'},`<span class="k">${String.fromCharCode(65+i)}</span><div class="t">${r.t}<small>${r.s}</small></div>`)));
+const filesBox = $('#files');
+FILES.forEach((f,i) => {
+  const b = el('button',{class:'file-btn',type:'button','aria-pressed':'false'},`<span class="n">${f.n}</span><span class="h">${f.h}</span>`);
+  b.addEventListener('click',() => pickFile(i));
+  filesBox.appendChild(b);
+});
+function pickFile(i){
+  const f = FILES[i];
+  [...filesBox.children].forEach((b,j)=>b.setAttribute('aria-pressed', j===i?'true':'false'));
+  [...rulesBox.children].forEach((r,j)=>{ r.classList.toggle('hit', j===f.r); r.classList.toggle('pass', j<f.r); });
+  const v = $('#verdict');
+  v.className = 'verdict ' + (f.ok?'ok':'no');
+  v.innerHTML = `<b>${f.ok?'SE ANALIZA':'SE IGNORA'}</b><span>Regla ${String.fromCharCode(65+f.r)} · ${f.v}</span>`;
+}
+pickFile(0);
+
+/* ---------- 3. Lectura de líneas ---------- */
+const LOG = [
+  {ts:'11/Dic/2026 04:35:05.559', r:'Modulo: UIGASWAYNE | Version archivo: 4.3.2.1',
+   who:'TParserBase (común)', what:'Detecta la marca y la versión del driver la primera vez que aparece.', ch:['acc','Marca y versión']},
+  {ts:'11/Dic/2026 04:35:11.120', r:'R <STX>B…1111511…<ETX><BCC>',
+   who:'TParserWayne.ProcesarVectorB', what:'Vector de estatus: un dígito por posición. La posición 3 pasó de Disponible (1) a Llamando (5). Se guarda como cambio de estado.', ch:['acc','Cambio de estado']},
+  {ts:'11/Dic/2026 04:35:12.004', r:'OCC 3 200.00',
+   who:'TParserWayne.ProcesarComandoPreset', what:'OpenGas pidió un preset por importe de $200 en la posición 3. Queda pendiente y se aplica si la venta arranca en los siguientes 5 minutos.', ch:['info','Preset $']},
+  {ts:'', r:'   continuación sin fecha del mensaje anterior',
+   who:'TParserBase (común)', what:'La línea no trae fecha: hereda la hora de la última línea fechada y se procesa igual.', ch:['','Hereda hora']},
+  {ts:'11/Dic/2026 04:36:30.871', r:'R <STX>A03…009528…020000…<ETX><BCC>',
+   who:'TParserWayne.ProcesarTramaA', what:'Trama A de la posición 3: volumen 9.528 L, importe $200.00 y precio. Llena los datos de display de la venta activa.', ch:['acc','Datos de venta']},
+  {ts:'11/Dic/2026 04:36:31.002', r:'R <STX>A03…<ETX><BCC>  (BCC no coincide)',
+   who:'TParserWayne.ValidarBCC', what:'El dígito de control no cuadra con el contenido. Se registra la incidencia «Error Checksum» y la venta activa queda con la alerta Checksum.', ch:['warn','Error Checksum']},
+  {ts:'11/Dic/2026 04:36:31.140', r:'R <NAK>',
+   who:'TParserWayne.ProcesarLinea', what:'La consola rechazó el último mensaje. Incidencia «NAK Consola» en la última posición a la que se le envió comando.', ch:['warn','NAK Consola']},
+  {ts:'11/Dic/2026 04:36:33.420', r:'TOTAL 3 -> 152340.118',
+   who:'TParserWayne.ProcesarTotalOpenGas', what:'Lectura del totalizador de la manguera. Con el total anterior se calcula el volumen real y se compara con el del display.', ch:['acc','Totalizador']},
+  {ts:'11/Dic/2026 04:36:34.015', r:'FINV 3 OK',
+   who:'TParserWayne.ProcesarFinvOpenGas', what:'OpenGas liberó el fin de venta. La venta, que estaba en Fin de Venta (3), se cierra con tipo «FINV».', ch:['ok','Cierre de venta']},
+  {ts:'11/Dic/2026 05:02:47.300', r:'INITIALIZE',
+   who:'TParserWayne.ProcesarLinea', what:'El driver se reinició. Incidencia «Reset»; si había ventas abiertas, quedan marcadas con esa alerta.', ch:['err','Reset']}
+];
+const logBox = $('#log');
+LOG.forEach((l,i) => {
+  const b = el('button',{class:'log-line',type:'button','aria-pressed':'false'},
+    `<span class="ln">${i+1}</span><span>${l.ts?`<span class="ts">${l.ts}</span> `:''}<span class="rest">${l.r.replace(/</g,'&lt;')}</span></span>`);
+  b.addEventListener('click',() => pickLine(i));
+  logBox.appendChild(b);
+});
+function pickLine(i){
+  const l = LOG[i];
+  [...logBox.children].forEach((b,j)=>b.setAttribute('aria-pressed', j===i?'true':'false'));
+  $('#anatomy').innerHTML =
+    `<div class="row"><span>Fecha y hora</span><div class="mono">${l.ts || '— sin fecha: se usa la de la línea anterior'}</div></div>
+     <div class="row"><span>Resto de la línea</span><div class="mono">${l.r.trim().replace(/</g,'&lt;')}</div></div>
+     <div class="row"><span>Lo procesa</span><div><code>${l.who}</code></div></div>
+     <div class="row"><span>Qué hace</span><div>${l.what}</div></div>
+     <div><span class="chip ${l.ch[0]}">${l.ch[1]}</span></div>`;
+}
+pickLine(1);
+
+let cut = false;
+$('#ovBtn').addEventListener('click',() => {
+  cut = !cut;
+  $('#ovB').style.left = cut ? '60%' : '40%';
+  $('#ovB').style.width = cut ? '38%' : '58%';
+  $('#ovB').textContent = cut ? 'LogDisp_2.txt · 14:20 → 23:59' : 'LogDisp_2.txt · 11:10 → 23:59';
+  $('#ovCut').style.opacity = cut ? '.18' : '.55';
+  $('#ovBtn').textContent = cut ? 'Ver sin corte' : 'Aplicar el corte';
+});
+
+/* ---------- 4. Máquina de estados ---------- */
+const NODES = [
+  {id:'disp', t:'Disponible', c:'1', x:20},
+  {id:'llam', t:'Llamando', c:'5', x:170},
+  {id:'aut',  t:'Autorizado', c:'9', x:320},
+  {id:'carg', t:'Cargando', c:'2', x:470},
+  {id:'fin',  t:'Fin de Venta', c:'3', x:620},
+  {id:'cie',  t:'Cierre', c:'FINV', x:770}
+];
+const NW = 124, NH = 58, NY = 60;
+let svg = `<svg viewBox="0 0 914 250" role="img" aria-label="Estados de una posición de carga"><defs>
+  <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker>
+  <marker id="arOn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>`;
+NODES.slice(0,-1).forEach((n,i) => {
+  svg += `<path class="edge" id="e${i}" d="M${n.x+NW} ${NY+NH/2} L${NODES[i+1].x-4} ${NY+NH/2}" marker-end="url(#ar)"/>`;
+});
+svg += `<path class="edge" id="eBack" d="M${770+NW/2} ${NY} C ${770+NW/2} 8, ${20+NW/2} 8, ${20+NW/2} ${NY-4}" marker-end="url(#ar)"/>`;
+svg += `<text class="elabel" x="457" y="38" text-anchor="middle">la posición vuelve a Disponible</text>`;
+NODES.forEach(n => {
+  svg += `<g class="node" id="n_${n.id}"><rect x="${n.x}" y="${NY}" width="${NW}" height="${NH}" rx="8"/>
+    <text x="${n.x+NW/2}" y="${NY+26}" text-anchor="middle">${n.t}</text>
+    <text class="code" x="${n.x+NW/2}" y="${NY+45}" text-anchor="middle">${n.id==='cie'?'cierra TVenta':'estatus '+n.c}</text></g>`;
+});
+svg += `<path class="edge" d="M${470+NW/2} ${NY+NH} L${470+NW/2} 174" stroke-dasharray="4 4" marker-end="url(#ar)"/>
+  <g class="node side"><rect x="${470}" y="178" width="${NW}" height="50" rx="8"/><text x="${470+NW/2}" y="200" text-anchor="middle">Detenido</text><text class="code" x="${470+NW/2}" y="217" text-anchor="middle">estatus 8</text></g>
+  <g class="node side"><rect x="${170}" y="178" width="${NW+60}" height="50" rx="8"/><text x="${170+(NW+60)/2}" y="200" text-anchor="middle">Sin Comunicación</text><text class="code" x="${170+(NW+60)/2}" y="217" text-anchor="middle">estatus 0 · desde cualquier estado</text></g>
+  <text class="elabel" x="${470+NW/2+8}" y="160">DVC / PARAR</text>
+  <text class="elabel" x="${620}" y="${NY+NH+22}">TOTAL → totalizador</text>
+  <text class="elabel" x="${320+NW/2}" y="${NY+NH+22}" text-anchor="middle">OCC / OCL → preset</text>`;
+svg += `</svg>`;
+$('#sm').innerHTML = svg;
+
+const FICHA_FIELDS = [['id','Venta'],['pos','Posición'],['mang','Manguera'],['tipo','Tipo'],['preset','Preset'],['ini','Hora inicio'],['finh','Hora fin'],['dur','Duración'],['vol','Volumen display'],['imp','Importe'],['pre','Precio'],['tot','Vol. totalizador'],['dif','Diferencia'],['cierre','Cierre']];
+const STEPS = [
+  {n:'disp', ev:'R <STX>B…1111111…<ETX>', txt:'La posición 3 está Disponible. Todavía no hay venta; el parser solo guarda su estatus.', set:{pos:'3'}},
+  {n:'disp', ev:'OCC 3 200.00', txt:'OpenGas manda un preset por $200. Queda pendiente en la posición: se aplicará si la venta arranca en los próximos 5 minutos.', set:{tipo:'Preset $', preset:'$200.00'}},
+  {n:'llam', ev:'R <STX>B…1151111…<ETX>', txt:'El cliente descuelga la manguera 2: la posición pasa a Llamando. Se guarda como evidencia previa a la venta.', set:{mang:'2'}},
+  {n:'aut',  ev:'R <STX>B…1191111…<ETX>', txt:'La consola autoriza el despacho con el preset ya enviado.', set:{}},
+  {n:'carg', ev:'R <STX>B…1121111…<ETX>', txt:'Empieza a salir combustible: se crea la TVenta #88 con su hora de inicio y se le aplica el preset pendiente.', set:{id:'#88', ini:'04:35:20'}},
+  {n:'carg', ev:'R <STX>A03…009528…020000…<ETX>', txt:'La trama A trae lo que marca el display: volumen, importe y precio.', set:{vol:'9.528 L', imp:'$200.00', pre:'$20.99'}, fault:true},
+  {n:'fin',  ev:'R <STX>B…1131111…<ETX>', txt:'El dispensario alcanzó el preset y reporta Fin de Venta. Se registra la hora de fin.', set:{finh:'04:36:32', dur:'01:12'}},
+  {n:'fin',  ev:'TOTAL 3 -> 152340.118', txt:'Se lee el totalizador. La diferencia contra el display es de 0.002 L, dentro de la tolerancia de 0.015 L.', set:{tot:'9.530 L', dif:'0.002 L'}},
+  {n:'cie',  ev:'FINV 3 OK', txt:'OpenGas libera el fin de venta: la venta se cierra con tipo FINV y la posición regresa a Disponible.', set:{cierre:'FINV'}, done:true}
+];
+let step = -1, playT = null, faultHit = false;
+function renderFicha(changed){
+  const f = $('#ficha');
+  const vals = {};
+  for (let i=0;i<=step;i++) Object.assign(vals, STEPS[i].set);
+  let alerts;
+  if (step < 0) alerts = '<span class="muted">Sin venta todavía</span>';
+  else if (!vals.id) alerts = '<span class="muted">La venta aún no se abre</span>';
+  else if (faultHit) alerts = '<span class="chip warn">Checksum</span><span class="muted">la fila se pinta en el grid</span>';
+  else if (STEPS[step].done) alerts = '<span class="chip ok">OK - FINV</span>';
+  else alerts = '<span class="chip info">abierta</span>';
+  f.innerHTML = `<div class="ficha-h"><b>FICHA DE VENTA</b><span>TVenta</span></div>
+    <dl>${FICHA_FIELDS.map(([k,l])=>`<dt>${l}</dt><dd class="${changed && changed.includes(k)?'new':''}">${vals[k]||'—'}</dd>`).join('')}</dl>
+    <div class="alert-row"><span class="muted">Alertas:</span>${alerts}</div>`;
+}
+function renderSM(){
+  const cur = step>=0 ? STEPS[step].n : null;
+  const seen = new Set(STEPS.slice(0,step+1).map(s=>s.n));
+  NODES.forEach(n => { const g = document.getElementById('n_'+n.id); g.classList.toggle('on', n.id===cur); g.classList.toggle('seen', seen.has(n.id)); });
+  const curIdx = NODES.findIndex(n=>n.id===cur);
+  NODES.slice(0,-1).forEach((n,i)=>{ const e=document.getElementById('e'+i); const on = i<curIdx; e.classList.toggle('on',on); e.setAttribute('marker-end', on?'url(#arOn)':'url(#ar)'); });
+  const back = document.getElementById('eBack'); const bOn = step>=0 && STEPS[step].done;
+  back.classList.toggle('on', bOn); back.setAttribute('marker-end', bOn?'url(#arOn)':'url(#ar)');
+  const narr = $('#narr');
+  if (step < 0) narr.innerHTML = '<div class="muted">Pulsa «Siguiente evento» para ver cómo el parser reconstruye la venta trama por trama.</div>';
+  else {
+    const s = STEPS[step];
+    let extra = '';
+    if (s.fault && $('#smFault').checked) extra = '<div><span class="chip warn">Error Checksum</span> Llegó otra trama A con BCC inválido: se registra la incidencia y la venta queda con alerta.</div>';
+    narr.innerHTML = `<div class="ev">${(s.ev).replace(/</g,'&lt;')}</div><div>${s.txt}</div>${extra}`;
+  }
+  $('#smStep').disabled = step >= STEPS.length-1;
+}
+function goStep(){
+  if (step >= STEPS.length-1) return;
+  step++;
+  if (STEPS[step].fault && $('#smFault').checked) faultHit = true;
+  renderSM(); renderFicha(Object.keys(STEPS[step].set));
+}
+function resetSM(){ step=-1; faultHit=false; stopPlay(); renderSM(); renderFicha(); }
+function stopPlay(){ if (playT){ clearInterval(playT); playT=null; $('#smPlay').textContent='▶ Reproducir'; } }
+$('#smStep').addEventListener('click',() => { stopPlay(); goStep(); });
+$('#smReset').addEventListener('click', resetSM);
+$('#smFault').addEventListener('change', resetSM);
+$('#smPlay').addEventListener('click',() => {
+  if (playT){ stopPlay(); return; }
+  if (step >= STEPS.length-1){ step=-1; faultHit=false; }
+  $('#smPlay').textContent='❚❚ Pausa';
+  goStep();
+  playT = setInterval(() => { if (step >= STEPS.length-1) stopPlay(); else goStep(); }, 1700);
+});
+resetSM();
+
+/* ---------- 6. Marcas ---------- */
+const BRANDS = [
+  ['1','WAYNE','UIGASWAYNE',1212],['2','BENNETT','UIGASBENNETT',1274],['3','TEAM','UIGASTEAM',894],
+  ['4','PAM','UIGASPAM',1236],['5','HONGYANG','UIGASHONGYANG',1366],['6','GILBARCO','UIGASGILBARCO',1152],
+  ['9','WAYNE2W','UIGASWAYNE2W',1114]
+];
+const bBox = $('#brands');
+BRANDS.forEach(b => bBox.appendChild(el('div',{class:'brand'},`<span class="c">${b[0]}</span><span class="n">${b[1]}</span><span class="m">Modulo: ${b[2]}</span><span class="l">${b[3].toLocaleString('es-MX')} líneas de parser</span>`)));
+['KAIROS','TRITON'].forEach(n => bBox.appendChild(el('div',{class:'brand no'},`<span class="c">—</span><span class="n">${n}</span><span class="m">Modulo: UIGAS${n}</span><span class="l">Se reconoce, sin parser: no se analiza</span>`)));
+
+/* ---------- 7. Pantalla ---------- */
+const ZONES = {
+  '1':{t:'Origen y marca', d:'De dónde salen los logs y con qué parser se leen.', b:['<b>Abrir Carpeta</b> / <b>Abrir Comprimido</b>, o arrastrar a la ventana.','La caja muestra la ruta cargada, cuántos archivos se van a analizar y su tamaño en MB.','<b>Marca</b>: «Autodetectar» o una marca fija (con su clave).','<b>Analizar</b> vuelve a ejecutar, por ejemplo tras cambiar la marca.']},
+  '2':{t:'Filtros e indicadores', d:'Recortan lo que se ve en el grid de ventas sin volver a leer los logs.', b:['Posición, tipo de venta (Directa, Preset $, Preset L) y rango de horario por hora de inicio.','«Solo con alertas» deja únicamente las ventas con alguna bandera.','A la derecha: totales de ventas, directas, preset, alertas y resets.']},
+  '3':{t:'Pestañas de resultados', d:'Tres vistas del mismo análisis.', b:['<b>Ventas Detectadas</b>: una fila por venta; las que tienen alertas se pintan.','<b>Resumen por Posición</b>: ventas por tipo, volumen, importe, alertas, resets, checksum y sin comunicación.','<b>Incidencias y Diagnóstico</b>: eventos con hora, posición, severidad, archivo y línea, incluidos los archivos ignorados.']},
+  '4':{t:'Ficha de venta', d:'Se actualiza al moverse por el grid de ventas.', b:['Posición, manguera, combustible, tipo y preset solicitado.','Volumen, importe y precio del display contra el volumen del totalizador.','Duración, tipo de cierre y archivo/línea donde empezó y terminó.']},
+  '5':{t:'Detalle de la venta', d:'La evidencia completa de la venta seleccionada.', b:['<b>Cambios de Estado</b>: cada transición con la trama que la provocó.','<b>Totales y Comandos</b>: preset, TOTAL, FINV, detener, reanudar.','<b>Tramas del Log</b>: las líneas originales, hasta 2000 por venta.']},
+  '6':{t:'Barra de estado', d:'El resumen técnico de la corrida.', b:['Archivos procesados, ignorados y líneas leídas, con el tiempo que tomó.','Rango de fecha y hora que cubren los logs.','Marca y versión del módulo del driver.']},
+  '7':{t:'Exportar', d:'Saca a archivo lo que se está viendo.', b:['Exporta el grid de la pestaña activa, con los filtros aplicados.','Excel (.xls) o CSV; el nombre sugerido es Analisis_&lt;MARCA&gt;_&lt;fecha&gt;.','Se habilita cuando el análisis encontró al menos una venta.']}
+};
+const zones = document.querySelectorAll('.zone');
+function pickZone(z){
+  zones.forEach(x => x.classList.toggle('sel', x.dataset.z===z));
+  const d = ZONES[z];
+  $('#uiInfo').innerHTML = `<div class="eyebrow">Zona ${z}</div><h3>${d.t}</h3><p class="muted">${d.d}</p><ul>${d.b.map(x=>`<li>${x}</li>`).join('')}</ul>`;
+}
+zones.forEach(x => {
+  x.addEventListener('click', () => pickZone(x.dataset.z));
+  x.addEventListener('keydown', e => { if (e.key==='Enter' || e.key===' '){ e.preventDefault(); pickZone(x.dataset.z); } });
+});
+pickZone('3');
+
+/* ---------- 8. Unidades ---------- */
+const UNITS = [
+  ['UPrincipal.pas',1467,'Ventana principal: carga de orígenes, grids DevExpress, filtros, ficha de venta y exportación.'],
+  ['UOrigenLogs.pas',1019,'Encuentra y descomprime los logs, clasifica cada archivo, detecta la marca y los ordena.'],
+  ['UVentaModelo.pas',459,'Modelo de datos: TVenta, TIncidencia, TResumenPosicion y TResultadoAnalisis con sus alertas.'],
+  ['UParserBase.pas',241,'Clase base de los parsers, lectura línea por línea, traslape entre archivos y fábrica por marca.'],
+  ['UParserHongyang.pas',1366,'Protocolo HONGYANG (clave 5).',1],
+  ['UParserBennett.pas',1274,'Protocolo BENNETT (clave 2).',1],
+  ['UParserPam.pas',1236,'Protocolo PAM (clave 4).',1],
+  ['UParserWayne.pas',1212,'Protocolo WAYNE (clave 1): vector B de estatus, tramas A y C, BCC.',1],
+  ['UParserGilbarco.pas',1152,'Protocolo GILBARCO (clave 6).',1],
+  ['UParserWayne2W.pas',1114,'Protocolo WAYNE2W (clave 9).',1],
+  ['UParserTeam.pas',894,'Protocolo TEAM (clave 3).',1]
+];
+const maxL = Math.max(...UNITS.map(u=>u[1]));
+const uBox = $('#units');
+UNITS.forEach(u => uBox.appendChild(el('div',{class:'u'+(u[3]?' parser':'')},
+  `<div class="top"><b>${u[0]}</b><span>${u[1].toLocaleString('es-MX')} líneas</span></div><div class="bar"><i style="width:${Math.round(u[1]/maxL*100)}%"></i></div><p>${u[2]}</p>`)));
+})();
+</script>

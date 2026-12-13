@@ -1,0 +1,22 @@
+MAINICON ICON "AnalizadorLogsDispensarios.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS 0x4
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040A04E4"
+    BEGIN
+      VALUE "ProductName", "Analizador de Logs de Dispensarios IGAS\0"
+      VALUE "FileDescription", "Analizador de Logs de Comunicacion de Dispensarios\0"
+      VALUE "FileVersion", "1.0.0.0\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x040A, 1252
+  END
+END

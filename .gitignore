@@ -1,0 +1,24 @@
+# Delphi 7 generated files
+dcu/
+*.~*
+*.dcu
+*.dcp
+*.ddp
+*.drc
+*.dsk
+*.exe
+*.identcache
+*.local
+*.map
+*.ncb
+*.obj
+*.pdb
+*.rar
+*.tds
+*.tvsconfig
+*.tvslocal
+
+# OS-generated files
+._*
+.DS_Store
+Thumbs.db
