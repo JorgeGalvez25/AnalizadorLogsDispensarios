@@ -37,36 +37,48 @@ object FrmPrincipal: TFrmPrincipal
       object BtnCarpeta: TButton
         Left = 8
         Top = 8
-        Width = 106
+        Width = 104
         Height = 25
         Caption = 'Abrir Carpeta...'
         TabOrder = 0
         OnClick = BtnCarpetaClick
       end
       object BtnComprimido: TButton
-        Left = 120
+        Left = 118
         Top = 8
-        Width = 152
+        Width = 114
         Height = 25
-        Caption = 'Abrir Comprimido (.rar/.zip)...'
+        Caption = 'Abrir Archivo(s)...'
         TabOrder = 1
         OnClick = BtnComprimidoClick
       end
+      object BtnRecientes: TButton
+        Left = 238
+        Top = 8
+        Width = 76
+        Height = 25
+        Caption = 'Recientes v'
+        Enabled = False
+        TabOrder = 2
+        OnClick = BtnRecientesClick
+      end
       object EdtOrigen: TEdit
-        Left = 278
+        Left = 320
         Top = 10
-        Width = 420
+        Width = 596
         Height = 21
+        Anchors = [akLeft, akTop, akRight]
         Color = clWhite
         ReadOnly = True
-        TabOrder = 2
+        TabOrder = 3
         Text = 'Seleccione una carpeta o arrastre carpeta, comprimido o archivos .txt aqui...'
       end
       object LblMarca: TLabel
-        Left = 708
+        Left = 928
         Top = 14
         Width = 33
         Height = 13
+        Anchors = [akTop, akRight]
         Caption = 'Marca:'
         Font.Charset = DEFAULT_CHARSET
         Font.Color = 4802889
@@ -76,48 +88,36 @@ object FrmPrincipal: TFrmPrincipal
         ParentFont = False
       end
       object CboMarca: TComboBox
-        Left = 747
+        Left = 967
         Top = 10
         Width = 148
         Height = 21
         Style = csDropDownList
+        Anchors = [akTop, akRight]
         ItemHeight = 13
         TabOrder = 3
         OnChange = CboMarcaChange
       end
-      object BtnAnalizar: TButton
-        Left = 903
-        Top = 8
-        Width = 86
-        Height = 25
-        Caption = 'Analizar'
-        Font.Charset = DEFAULT_CHARSET
-        Font.Color = clWindowText
-        Font.Height = -11
-        Font.Name = 'Tahoma'
-        Font.Style = [fsBold]
-        ParentFont = False
-        TabOrder = 4
-        OnClick = BtnAnalizarClick
-      end
       object BtnExportarExcel: TButton
-        Left = 1004
+        Left = 1125
         Top = 8
         Width = 104
         Height = 25
+        Anchors = [akTop, akRight]
         Caption = 'Exportar Excel'
         Enabled = False
-        TabOrder = 5
+        TabOrder = 4
         OnClick = BtnExportarExcelClick
       end
       object BtnExportarCSV: TButton
-        Left = 1114
+        Left = 1235
         Top = 8
-        Width = 92
+        Width = 99
         Height = 25
+        Anchors = [akTop, akRight]
         Caption = 'Exportar CSV'
         Enabled = False
-        TabOrder = 6
+        TabOrder = 5
         OnClick = BtnExportarCSVClick
       end
     end
@@ -196,7 +196,9 @@ object FrmPrincipal: TFrmPrincipal
         Height = 21
         TabOrder = 2
         Text = '00:00'
+        OnChange = HoraFiltroChange
         OnExit = FiltrosChange
+        OnKeyPress = HoraFiltroKeyPress
       end
       object LblHoraA: TLabel
         Left = 422
@@ -212,7 +214,9 @@ object FrmPrincipal: TFrmPrincipal
         Height = 21
         TabOrder = 3
         Text = '23:59'
+        OnChange = HoraFiltroChange
         OnExit = FiltrosChange
+        OnKeyPress = HoraFiltroKeyPress
       end
       object ChkSoloAlertas: TCheckBox
         Left = 498
@@ -223,19 +227,20 @@ object FrmPrincipal: TFrmPrincipal
         TabOrder = 4
         OnClick = FiltrosChange
       end
-      object BtnAplicarFiltro: TButton
+      object BtnLimpiarFiltros: TButton
         Left = 612
         Top = 5
-        Width = 66
+        Width = 58
         Height = 23
-        Caption = 'Filtrar'
+        Caption = 'Limpiar'
+        Enabled = False
         TabOrder = 5
-        OnClick = FiltrosChange
+        OnClick = BtnLimpiarFiltrosClick
       end
       object LblKPIs: TLabel
-        Left = 696
+        Left = 678
         Top = 10
-        Width = 636
+        Width = 656
         Height = 15
         Alignment = taRightJustify
         Anchors = [akTop, akLeft, akRight]
@@ -281,8 +286,9 @@ object FrmPrincipal: TFrmPrincipal
       end>
   end
   object OpenDlgArchivo: TOpenDialog
-    Filter = 'Archivos comprimidos (*.rar;*.zip;*.7z)|*.rar;*.zip;*.7z|Todos los archivos (*.*)|*.*'
-    Title = 'Seleccionar archivo comprimido de logs'
+    Filter = 'Logs y comprimidos (*.rar;*.zip;*.7z;*.txt)|*.rar;*.zip;*.7z;*.txt|Comprimidos (*.rar;*.zip;*.7z)|*.rar;*.zip;*.7z|Logs de texto (*.txt)|*.txt|Todos los archivos (*.*)|*.*'
+    Options = [ofHideReadOnly, ofAllowMultiSelect, ofFileMustExist, ofEnableSizing]
+    Title = 'Seleccionar comprimido o archivos de logs'
     Left = 1232
     Top = 12
   end

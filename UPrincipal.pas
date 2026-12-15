@@ -4,7 +4,8 @@ interface
 
 uses
   Windows, Messages, SysUtils, Variants, Classes, Graphics, Controls, Forms,
-  Dialogs, StdCtrls, ExtCtrls, ComCtrls, DB, ShellAPI, FileCtrl,
+  Dialogs, StdCtrls, ExtCtrls, ComCtrls, DB, ShellAPI, FileCtrl, Menus,
+  Clipbrd, IniFiles,
   dxmdaset,
   cxStyles, cxCustomData, cxGraphics, cxFilter, cxData, cxDataStorage,
   cxEdit, cxDBData, cxGridLevel, cxClasses, cxControls, cxGridCustomView,
@@ -18,10 +19,10 @@ type
     PnlRow1: TPanel;
     BtnCarpeta: TButton;
     BtnComprimido: TButton;
+    BtnRecientes: TButton;
     EdtOrigen: TEdit;
     LblMarca: TLabel;
     CboMarca: TComboBox;
-    BtnAnalizar: TButton;
     BtnExportarExcel: TButton;
     BtnExportarCSV: TButton;
     PnlRow2: TPanel;
@@ -34,7 +35,7 @@ type
     LblHoraA: TLabel;
     EdtHoraFin: TEdit;
     ChkSoloAlertas: TCheckBox;
-    BtnAplicarFiltro: TButton;
+    BtnLimpiarFiltros: TButton;
     LblKPIs: TLabel;
     PnlBody: TPanel;
     StatusBar1: TStatusBar;
@@ -44,16 +45,31 @@ type
     procedure FormDestroy(Sender: TObject);
     procedure BtnCarpetaClick(Sender: TObject);
     procedure BtnComprimidoClick(Sender: TObject);
-    procedure BtnAnalizarClick(Sender: TObject);
+    procedure BtnRecientesClick(Sender: TObject);
     procedure BtnExportarExcelClick(Sender: TObject);
     procedure BtnExportarCSVClick(Sender: TObject);
+    procedure BtnLimpiarFiltrosClick(Sender: TObject);
     procedure FiltrosChange(Sender: TObject);
+    procedure HoraFiltroChange(Sender: TObject);
+    procedure HoraFiltroKeyPress(Sender: TObject; var Key: Char);
     procedure CboMarcaChange(Sender: TObject);
   private
     FOrigen: TOrigenLogs;
     FResultado: TResultadoAnalisis;
     FCargandoUI: Boolean;
+    FProcesando: Boolean;
+    FUltTickProgreso: Cardinal;
     FMarcaAutoSeleccionada: Boolean;
+    FRecientes: TStringList;
+    FUltimaCarpeta: string;
+    FHoraIniDef: string;
+    FHoraFinDef: string;
+    FBtnCopiarFicha: TButton;
+    FPopVentas: TPopupMenu;
+    FPopRecientes: TPopupMenu;
+    FPnlProgreso: TPanel;
+    FLblProgreso: TLabel;
+    FPrgAnalisis: TProgressBar;
 
     // DevExpress PageControl principal
     FPageMain: TcxPageControl;
@@ -129,6 +145,13 @@ type
     procedure AgregarCampoStr(AMem: TdxMemData; const AName: string; ASize: Integer);
     procedure AgregarCampoBool(AMem: TdxMemData; const AName: string);
 
+    procedure ConstruirBarraProgreso;
+    procedure IniciarProgreso(const AMensaje: string);
+    procedure ActualizarProgreso(const AFase: string; Actual, Total: Integer;
+      const Detalle: string; AForzar: Boolean = False);
+    procedure FinalizarProgreso;
+    procedure OnProgresoOrigen(const AFase: string; Actual, Total: Integer;
+      const Detalle: string);
     procedure OnProgresoAnalisis(ArchivoActual, TotalArchivos: Integer;
       const NombreArchivo: string);
     procedure ActualizarTextoOrigen;
@@ -143,6 +166,20 @@ type
     procedure PoblarGridIncidencias;
     procedure MostrarDetalleVenta(AVentaId: Integer);
     procedure ActualizarKPIsYStatus;
+    procedure ActualizarKPIs;
+    function HayFiltrosActivos: Boolean;
+    function ObtenerRutaIni: string;
+    procedure CargarPreferencias;
+    procedure GuardarPreferencias;
+    procedure RegistrarOrigenReciente(const ARuta: string);
+    procedure ReconstruirMenuRecientes;
+    procedure MenuRecienteClick(Sender: TObject);
+    procedure MenuLimpiarRecientesClick(Sender: TObject);
+    procedure BtnCopiarFichaClick(Sender: TObject);
+    procedure CopiarTramasClick(Sender: TObject);
+    procedure GridVentasFilterChanged(Sender: TObject);
+    procedure IncidenciasDblClick(Sender: TObject);
+    function BuscarVentaParaIncidencia(AInc: TIncidencia): TVenta;
     function ParseHoraFiltro(const S: string; out AMinutos: Integer): Boolean;
     function VentaPasaFiltro(V: TVenta): Boolean;
     function ObtenerGridActivo: TcxGrid;
@@ -175,7 +212,11 @@ var
   M: TMarcaDriver;
 begin
   FOrigen := TOrigenLogs.Create;
+  FOrigen.OnProgreso := OnProgresoOrigen;
   FResultado := TResultadoAnalisis.Create;
+  FRecientes := TStringList.Create;
+  FHoraIniDef := '00:00';
+  FHoraFinDef := '23:59';
 
   CboMarca.Items.Clear;
   for M := Low(TMarcaDriver) to High(TMarcaDriver) do
@@ -199,6 +240,8 @@ begin
   CboTipo.ItemIndex := 0;
 
   ConstruirControlesDevExpress;
+  ConstruirBarraProgreso;
+  CargarPreferencias;
   AjustarAnchoVentana;
   DragAcceptFiles(Handle, True);
   if ParamCount >= 1 then
@@ -228,10 +271,10 @@ var
   Ruta, Err: string;
   Ok: Boolean;
 begin
-  if (ARutas = nil) or (ARutas.Count = 0) then
+  if FProcesando or (ARutas = nil) or (ARutas.Count = 0) then
     Exit;
 
-  Screen.Cursor := crHourGlass;
+  IniciarProgreso('Preparando archivos...');
   try
     if ARutas.Count = 1 then
     begin
@@ -239,27 +282,36 @@ begin
       if DirectoryExists(Ruta) then
         Ok := FOrigen.CargarCarpeta(Ruta, Err)
       else if EsArchivoComprimido(Ruta) then
-        Ok := FOrigen.CargarComprimido(Ruta, Err)
+      begin
+        ActualizarProgreso('Descomprimiendo archivo', 0, 0, ExtractFileName(Ruta), True);
+        Ok := FOrigen.CargarComprimido(Ruta, Err);
+      end
       else
         Ok := FOrigen.CargarArchivos(ARutas, Err);
     end
     else
       Ok := FOrigen.CargarArchivos(ARutas, Err);
+
+    if not Ok then
+    begin
+      FinalizarProgreso;
+      StatusBar1.Panels[0].Text := Err;
+      if AMostrarDialogo then
+        MessageDlg(Err, mtError, [mbOK], 0);
+      Exit;
+    end;
+
+    if ARutas.Count = 1 then
+      RegistrarOrigenReciente(ARutas[0])
+    else
+      RegistrarOrigenReciente(ExtractFileDir(ARutas[0]));
+
+    ActualizarTextoOrigen;
+    PrepararMarcaNuevoOrigen;
+    EjecutarAnalisis;
   finally
-    Screen.Cursor := crDefault;
+    FinalizarProgreso;
   end;
-
-  if not Ok then
-  begin
-    StatusBar1.Panels[0].Text := Err;
-    if AMostrarDialogo then
-      MessageDlg(Err, mtError, [mbOK], 0);
-    Exit;
-  end;
-
-  ActualizarTextoOrigen;
-  PrepararMarcaNuevoOrigen;
-  EjecutarAnalisis;
 end;
 
 procedure TFrmPrincipal.SeleccionarMarcaCombo(AMarca: TMarcaDriver; AEsAuto: Boolean);
@@ -281,8 +333,11 @@ end;
 
 procedure TFrmPrincipal.CboMarcaChange(Sender: TObject);
 begin
-  if not FCargandoUI then
-    FMarcaAutoSeleccionada := False;
+  if FCargandoUI then
+    Exit;
+  FMarcaAutoSeleccionada := False;
+  if FOrigen.Archivos.Count > 0 then
+    EjecutarAnalisis;
 end;
 
 procedure TFrmPrincipal.AjustarAnchoVentana;
@@ -335,6 +390,7 @@ end;
 procedure TFrmPrincipal.FormDestroy(Sender: TObject);
 begin
   DragAcceptFiles(Handle, False);
+  FRecientes.Free;
   FResultado.Free;
   FOrigen.Free;
 end;
@@ -451,6 +507,15 @@ begin
   FPnlFichaHdr.Color := $00F4E3D5;
   FPnlFichaHdr.BevelOuter := bvNone;
 
+  FBtnCopiarFicha := TButton.Create(Self);
+  FBtnCopiarFicha.Parent := FPnlFichaHdr;
+  FBtnCopiarFicha.Align := alRight;
+  FBtnCopiarFicha.Width := 82;
+  FBtnCopiarFicha.Caption := 'Copiar ficha';
+  FBtnCopiarFicha.Font.Style := [];
+  FBtnCopiarFicha.Enabled := False;
+  FBtnCopiarFicha.OnClick := BtnCopiarFichaClick;
+
   FMemoFicha := TMemo.Create(Self);
   FMemoFicha.Parent := FPnlFicha;
   FMemoFicha.Align := alClient;
@@ -505,11 +570,12 @@ procedure TFrmPrincipal.ConfigurarGridVentas;
 var
   ColVol, ColImp, ColVolTot, ColId: TcxGridDBColumn;
   SumItem: TcxGridDBTableSummaryItem;
+  MI: TMenuItem;
 begin
   FMemVentas := TdxMemData.Create(Self);
   AgregarCampoInt(FMemVentas, 'Id');
   AgregarCampoInt(FMemVentas, 'Posicion');
-  AgregarCampoStr(FMemVentas, 'Manguera', 8);
+  AgregarCampoInt(FMemVentas, 'Manguera');
   AgregarCampoStr(FMemVentas, 'Combustible', 20);
   AgregarCampoStr(FMemVentas, 'Tipo', 16);
   AgregarCampoStr(FMemVentas, 'Preset', 24);
@@ -545,13 +611,28 @@ begin
   FViewVentas.OptionsData.Deleting := False;
   FViewVentas.OptionsSelection.CellSelect := False;
   FViewVentas.OptionsBehavior.IncSearch := True;
-  FViewVentas.OptionsView.GroupByBox := True;
+  FViewVentas.OptionsView.GroupByBox := False;
   FViewVentas.OptionsView.Footer := True;
   FViewVentas.OptionsView.GroupFooters := gfVisibleWhenExpanded;
   FViewVentas.OptionsView.Indicator := True;
   FViewVentas.OptionsCustomize.ColumnFiltering := True;
   FViewVentas.OptionsCustomize.ColumnGrouping := True;
   FViewVentas.OptionsCustomize.ColumnSorting := True;
+  FViewVentas.FilterRow.Visible := True;
+  FViewVentas.FilterRow.ApplyChanges := fracImmediately;
+  FViewVentas.FilterRow.InfoText := 'Buscar en cualquier columna...';
+  FViewVentas.DataController.Filter.OnChanged := GridVentasFilterChanged;
+
+  FPopVentas := TPopupMenu.Create(Self);
+  MI := TMenuItem.Create(FPopVentas);
+  MI.Caption := 'Copiar ficha de la venta';
+  MI.OnClick := BtnCopiarFichaClick;
+  FPopVentas.Items.Add(MI);
+  MI := TMenuItem.Create(FPopVentas);
+  MI.Caption := 'Copiar tramas de esta venta';
+  MI.OnClick := CopiarTramasClick;
+  FPopVentas.Items.Add(MI);
+  FGridVentas.PopupMenu := FPopVentas;
 
   ColId := AgregarColumna(FViewVentas, 'Id', '#', 66, taRightJustify);
   AgregarColumna(FViewVentas, 'Posicion', 'Pos', 42, taCenter);
@@ -712,7 +793,7 @@ begin
   FViewResumen.DataController.DataSource := FDsResumen;
   FViewResumen.OptionsData.Editing := False;
   FViewResumen.OptionsSelection.CellSelect := False;
-  FViewResumen.OptionsView.GroupByBox := True;
+  FViewResumen.OptionsView.GroupByBox := False;
   FViewResumen.OptionsView.Footer := True;
 
   AgregarColumna(FViewResumen, 'Posicion', 'Posicion', 80, taCenter);
@@ -745,6 +826,7 @@ end;
 procedure TFrmPrincipal.ConfigurarGridIncidencias;
 begin
   FMemIncidencias := TdxMemData.Create(Self);
+  AgregarCampoInt(FMemIncidencias, 'IdxInc');
   AgregarCampoStr(FMemIncidencias, 'Timestamp', 26);
   AgregarCampoStr(FMemIncidencias, 'Severidad', 14);
   AgregarCampoStr(FMemIncidencias, 'Tipo', 28);
@@ -767,8 +849,12 @@ begin
   FViewIncidencias.DataController.DataSource := FDsIncidencias;
   FViewIncidencias.OptionsData.Editing := False;
   FViewIncidencias.OptionsSelection.CellSelect := False;
-  FViewIncidencias.OptionsView.GroupByBox := True;
+  FViewIncidencias.OptionsView.GroupByBox := False;
   FViewIncidencias.OptionsView.Footer := True;
+  FViewIncidencias.FilterRow.Visible := True;
+  FViewIncidencias.FilterRow.ApplyChanges := fracImmediately;
+  FViewIncidencias.FilterRow.InfoText := 'Buscar en cualquier columna...';
+  FViewIncidencias.OnDblClick := IncidenciasDblClick;
 
   AgregarColumna(FViewIncidencias, 'Timestamp', 'Timestamp', 150);
   AgregarColumna(FViewIncidencias, 'Severidad', 'Severidad', 90, taCenter);
@@ -805,7 +891,7 @@ begin
       DragFinish(Msg.Drop);
     end;
 
-    if Lista.Count > 0 then
+    if (Lista.Count > 0) and (not FProcesando) then
       CargarListaRutas(Lista, True);
   finally
     Lista.Free;
@@ -814,68 +900,155 @@ end;
 
 procedure TFrmPrincipal.BtnCarpetaClick(Sender: TObject);
 var
-  Dir, Err: string;
+  Dir: string;
+  Lista: TStringList;
 begin
-  Dir := '';
+  Dir := FUltimaCarpeta;
   if SelectDirectory('Seleccione la carpeta con los logs de comunicacion:', '', Dir) then
   begin
-    Screen.Cursor := crHourGlass;
+    Lista := TStringList.Create;
     try
-      if not FOrigen.CargarCarpeta(Dir, Err) then
-      begin
-        MessageDlg(Err, mtError, [mbOK], 0);
-        Exit;
-      end;
+      Lista.Add(Dir);
+      CargarListaRutas(Lista, True);
     finally
-      Screen.Cursor := crDefault;
+      Lista.Free;
     end;
-    ActualizarTextoOrigen;
-    PrepararMarcaNuevoOrigen;
-    EjecutarAnalisis;
   end;
 end;
 
 procedure TFrmPrincipal.BtnComprimidoClick(Sender: TObject);
-var
-  Err: string;
 begin
+  if (FUltimaCarpeta <> '') and DirectoryExists(FUltimaCarpeta) then
+    OpenDlgArchivo.InitialDir := FUltimaCarpeta;
   if OpenDlgArchivo.Execute then
-  begin
-    StatusBar1.Panels[0].Text := 'Descomprimiendo archivo...';
-    Application.ProcessMessages;
-    Screen.Cursor := crHourGlass;
-    try
-      if not FOrigen.CargarComprimido(OpenDlgArchivo.FileName, Err) then
-      begin
-        StatusBar1.Panels[0].Text := 'Error al abrir comprimido';
-        MessageDlg(Err, mtError, [mbOK], 0);
-        Exit;
-      end;
-    finally
-      Screen.Cursor := crDefault;
-    end;
-    ActualizarTextoOrigen;
-    PrepararMarcaNuevoOrigen;
-    EjecutarAnalisis;
-  end;
+    CargarListaRutas(OpenDlgArchivo.Files, True);
 end;
 
-procedure TFrmPrincipal.BtnAnalizarClick(Sender: TObject);
+procedure TFrmPrincipal.BtnRecientesClick(Sender: TObject);
+var
+  Pt: TPoint;
 begin
-  if FOrigen.Archivos.Count = 0 then
-  begin
-    MessageDlg('Primero seleccione o arrastre una carpeta, un comprimido o archivos de logs.', mtInformation, [mbOK], 0);
+  if (FPopRecientes = nil) or (FRecientes.Count = 0) then
     Exit;
+  Pt := BtnRecientes.ClientToScreen(Point(0, BtnRecientes.Height));
+  FPopRecientes.Popup(Pt.X, Pt.Y);
+end;
+
+procedure TFrmPrincipal.ConstruirBarraProgreso;
+begin
+  FPnlProgreso := TPanel.Create(Self);
+  FPnlProgreso.Parent := Self;
+  FPnlProgreso.Align := alBottom;
+  FPnlProgreso.Height := 26;
+  FPnlProgreso.Top := StatusBar1.Top - FPnlProgreso.Height;
+  FPnlProgreso.BevelOuter := bvNone;
+  FPnlProgreso.BorderWidth := 4;
+  FPnlProgreso.Color := 15920366;
+  FPnlProgreso.Visible := False;
+
+  FLblProgreso := TLabel.Create(Self);
+  FLblProgreso.Parent := FPnlProgreso;
+  FLblProgreso.Align := alLeft;
+  FLblProgreso.Width := 420;
+  FLblProgreso.AutoSize := False;
+  FLblProgreso.Layout := tlCenter;
+  FLblProgreso.Font.Name := 'Tahoma';
+  FLblProgreso.Font.Size := 8;
+  FLblProgreso.Font.Style := [fsBold];
+  FLblProgreso.Font.Color := 4802889;
+  FLblProgreso.Caption := '';
+
+  FPrgAnalisis := TProgressBar.Create(Self);
+  FPrgAnalisis.Parent := FPnlProgreso;
+  FPrgAnalisis.Align := alClient;
+  FPrgAnalisis.Min := 0;
+  FPrgAnalisis.Max := 100;
+  FPrgAnalisis.Position := 0;
+  FPrgAnalisis.Smooth := True;
+end;
+
+procedure TFrmPrincipal.IniciarProgreso(const AMensaje: string);
+begin
+  FProcesando := True;
+  PnlTop.Enabled := False;
+  Screen.Cursor := crHourGlass;
+  FUltTickProgreso := 0;
+  FPrgAnalisis.Min := 0;
+  FPrgAnalisis.Max := 100;
+  FPrgAnalisis.Position := 0;
+  FLblProgreso.Caption := AMensaje;
+  StatusBar1.Panels[0].Text := AMensaje;
+  FPnlProgreso.Visible := True;
+  FPnlProgreso.Top := StatusBar1.Top - FPnlProgreso.Height;
+  FPnlProgreso.Update;
+  Application.ProcessMessages;
+end;
+
+procedure TFrmPrincipal.ActualizarProgreso(const AFase: string; Actual, Total: Integer;
+  const Detalle: string; AForzar: Boolean);
+var
+  Ahora: Cardinal;
+  Pct: Integer;
+  Txt: string;
+begin
+  Ahora := GetTickCount;
+  if not AForzar then
+  begin
+    if (Total > 0) and (Actual > 1) and (Actual < Total) and
+       (Ahora - FUltTickProgreso < 50) then
+      Exit;
+    if (Total <= 0) and (Ahora - FUltTickProgreso < 80) then
+      Exit;
   end;
-  EjecutarAnalisis;
+  FUltTickProgreso := Ahora;
+
+  if Total > 0 then
+  begin
+    if FPrgAnalisis.Max <> Total then
+      FPrgAnalisis.Max := Total;
+    FPrgAnalisis.Position := Actual;
+    Pct := (Actual * 100) div Total;
+    if Detalle <> '' then
+      Txt := Format('%s %d / %d (%d%%) - %s', [AFase, Actual, Total, Pct, Detalle])
+    else
+      Txt := Format('%s %d / %d (%d%%)', [AFase, Actual, Total, Pct]);
+  end
+  else
+  begin
+    if FPrgAnalisis.Max <> 100 then
+      FPrgAnalisis.Max := 100;
+    FPrgAnalisis.Position := (FPrgAnalisis.Position + 5) mod 100;
+    if Detalle <> '' then
+      Txt := Format('%s (%d) - %s', [AFase, Actual, Detalle])
+    else
+      Txt := AFase + '...';
+  end;
+
+  FLblProgreso.Caption := Txt;
+  StatusBar1.Panels[0].Text := Txt;
+  Application.ProcessMessages;
+end;
+
+procedure TFrmPrincipal.FinalizarProgreso;
+begin
+  if not FProcesando then
+    Exit;
+  FPnlProgreso.Visible := False;
+  PnlTop.Enabled := True;
+  Screen.Cursor := crDefault;
+  FProcesando := False;
+end;
+
+procedure TFrmPrincipal.OnProgresoOrigen(const AFase: string; Actual, Total: Integer;
+  const Detalle: string);
+begin
+  ActualizarProgreso(AFase, Actual, Total, Detalle);
 end;
 
 procedure TFrmPrincipal.OnProgresoAnalisis(ArchivoActual, TotalArchivos: Integer;
   const NombreArchivo: string);
 begin
-  StatusBar1.Panels[0].Text := Format('Analizando %d / %d: %s',
-    [ArchivoActual, TotalArchivos, NombreArchivo]);
-  Application.ProcessMessages;
+  ActualizarProgreso('Analizando', ArchivoActual, TotalArchivos, NombreArchivo);
 end;
 
 procedure TFrmPrincipal.EjecutarAnalisis;
@@ -886,7 +1059,7 @@ var
   I: Integer;
   InfoIgn: TInfoArchivoLog;
   IncItem: TIncidencia;
-  TieneComb: Boolean;
+  TieneComb, IniciadoAqui: Boolean;
 begin
   if FOrigen.Archivos.Count = 0 then
     Exit;
@@ -899,6 +1072,7 @@ begin
       MarcaSel := TextoAMarca(FOrigen.MarcaDetectada);
       if MarcaSel = mdAuto then
       begin
+        FinalizarProgreso;
         MessageDlg('La marca detectada (' + FOrigen.MarcaDetectada +
           ') no esta soportada en esta version.', mtInformation, [mbOK], 0);
         Exit;
@@ -907,6 +1081,7 @@ begin
     end
     else
     begin
+      FinalizarProgreso;
       MessageDlg('No se pudo autodetectar la marca en los logs. Seleccione la marca manualmente en la lista.',
         mtInformation, [mbOK], 0);
       Exit;
@@ -915,65 +1090,74 @@ begin
 
   if not MarcaImplementada(MarcaSel) then
   begin
+    FinalizarProgreso;
     MessageDlg('El analizador para la marca ' + MarcaTexto(MarcaSel) +
       ' no esta disponible.', mtInformation, [mbOK], 0);
     Exit;
   end;
 
-  FResultado.Limpiar;
-  FResultado.RutaOrigen := FOrigen.RutaOrigen;
-  FResultado.MarcaDetectada := MarcaTexto(MarcaSel);
-  FResultado.VersionModulo := FOrigen.VersionDetectada;
-  FResultado.TamanoTotalBytes := FOrigen.TamanoTotalBytes;
-
-  for I := 0 to FOrigen.ArchivosIgnorados.Count - 1 do
-  begin
-    InfoIgn := TInfoArchivoLog(FOrigen.ArchivosIgnorados.Objects[I]);
-    IncItem := TIncidencia.Create;
-    IncItem.Timestamp := InfoIgn.PrimerTimestamp;
-    if InfoIgn.PrimerTimestamp > 0 then
-      IncItem.TimestampStr := FormatDateTime('dd/mmm/yyyy hh:nn:ss', InfoIgn.PrimerTimestamp)
-    else
-      IncItem.TimestampStr := '';
-    IncItem.Posicion := 0;
-    IncItem.Tipo := 'Archivo Ignorado';
-    IncItem.Severidad := siInfo;
-    IncItem.Descripcion := InfoIgn.MotivoIgnorado;
-    IncItem.Archivo := InfoIgn.NombreArchivo;
-    IncItem.Linea := 0;
-    FResultado.Incidencias.Add(IncItem);
-  end;
-
-  Parser := CrearParserPorMarca(MarcaSel);
-  Rutas := FOrigen.ObtenerListaRutas(MarcaTexto(MarcaSel));
-  Screen.Cursor := crHourGlass;
+  IniciadoAqui := not FProcesando;
+  if IniciadoAqui then
+    IniciarProgreso('Analizando logs...');
   try
-    Parser.AnalizarArchivos(Rutas, FResultado, OnProgresoAnalisis);
-  finally
-    Screen.Cursor := crDefault;
-    Rutas.Free;
-    Parser.Free;
-  end;
+    FResultado.Limpiar;
+    FResultado.RutaOrigen := FOrigen.RutaOrigen;
+    FResultado.MarcaDetectada := MarcaTexto(MarcaSel);
+    FResultado.VersionModulo := FOrigen.VersionDetectada;
+    FResultado.TamanoTotalBytes := FOrigen.TamanoTotalBytes;
 
-  Caption := Format('Analizador de Logs de Dispensarios - IGAS  [%s - %s]',
-    [FResultado.MarcaDetectada, ExtractFileName(FResultado.RutaOrigen)]);
-
-  TieneComb := False;
-  for I := 0 to FResultado.Ventas.Count - 1 do
-    if TVenta(FResultado.Ventas[I]).Combustible > 0 then
+    for I := 0 to FOrigen.ArchivosIgnorados.Count - 1 do
     begin
-      TieneComb := True;
-      Break;
+      InfoIgn := TInfoArchivoLog(FOrigen.ArchivosIgnorados.Objects[I]);
+      IncItem := TIncidencia.Create;
+      IncItem.Timestamp := InfoIgn.PrimerTimestamp;
+      if InfoIgn.PrimerTimestamp > 0 then
+        IncItem.TimestampStr := FormatDateTime('dd/mmm/yyyy hh:nn:ss', InfoIgn.PrimerTimestamp)
+      else
+        IncItem.TimestampStr := '';
+      IncItem.Posicion := 0;
+      IncItem.Tipo := 'Archivo Ignorado';
+      IncItem.Severidad := siInfo;
+      IncItem.Descripcion := InfoIgn.MotivoIgnorado;
+      IncItem.Archivo := InfoIgn.NombreArchivo;
+      IncItem.Linea := 0;
+      FResultado.Incidencias.Add(IncItem);
     end;
-  FColCombustible.Visible := TieneComb;
-  AjustarAnchoVentana;
 
-  PoblarFiltroPosiciones;
-  PoblarGrids;
-  ActualizarKPIsYStatus;
+    Parser := CrearParserPorMarca(MarcaSel);
+    Rutas := FOrigen.ObtenerListaRutas(MarcaTexto(MarcaSel));
+    try
+      Parser.AnalizarArchivos(Rutas, FResultado, OnProgresoAnalisis);
+    finally
+      Rutas.Free;
+      Parser.Free;
+    end;
 
-  BtnExportarExcel.Enabled := (FResultado.Ventas.Count > 0);
-  BtnExportarCSV.Enabled := (FResultado.Ventas.Count > 0);
+    ActualizarProgreso('Cargando resultados', 1, 1, '', True);
+
+    Caption := Format('Analizador de Logs de Dispensarios - IGAS  [%s - %s]',
+      [FResultado.MarcaDetectada, ExtractFileName(FResultado.RutaOrigen)]);
+
+    TieneComb := False;
+    for I := 0 to FResultado.Ventas.Count - 1 do
+      if TVenta(FResultado.Ventas[I]).Combustible > 0 then
+      begin
+        TieneComb := True;
+        Break;
+      end;
+    FColCombustible.Visible := TieneComb;
+    AjustarAnchoVentana;
+
+    PoblarFiltroPosiciones;
+    PoblarGrids;
+    ActualizarKPIsYStatus;
+
+    BtnExportarExcel.Enabled := (FResultado.Ventas.Count > 0);
+    BtnExportarCSV.Enabled := (FResultado.Ventas.Count > 0);
+  finally
+    if IniciadoAqui then
+      FinalizarProgreso;
+  end;
 end;
 
 procedure TFrmPrincipal.PoblarFiltroPosiciones;
@@ -991,15 +1175,24 @@ begin
       CboPosicion.Items.Add(Format('%.2d', [R.Posicion]));
     end;
     CboPosicion.ItemIndex := 0;
+    CboTipo.ItemIndex := 0;
+    ChkSoloAlertas.Checked := False;
 
-    if FResultado.FechaMin > 0 then
-      EdtHoraIni.Text := FormatDateTime('hh:nn', FResultado.FechaMin)
+    if (FResultado.FechaMin > 0) and (FResultado.FechaMax > 0) and
+       (Trunc(FResultado.FechaMin) = Trunc(FResultado.FechaMax)) then
+    begin
+      FHoraIniDef := FormatDateTime('hh:nn', FResultado.FechaMin);
+      FHoraFinDef := FormatDateTime('hh:nn', FResultado.FechaMax);
+    end
     else
-      EdtHoraIni.Text := '00:00';
-    if FResultado.FechaMax > 0 then
-      EdtHoraFin.Text := FormatDateTime('hh:nn', FResultado.FechaMax)
-    else
-      EdtHoraFin.Text := '23:59';
+    begin
+      FHoraIniDef := '00:00';
+      FHoraFinDef := '23:59';
+    end;
+    EdtHoraIni.Text := FHoraIniDef;
+    EdtHoraFin.Text := FHoraFinDef;
+    FViewVentas.DataController.Filter.Clear;
+    FViewIncidencias.DataController.Filter.Clear;
   finally
     FCargandoUI := False;
   end;
@@ -1057,10 +1250,21 @@ begin
   begin
     DecodeTime(V.HoraInicio, H, M, S, MS);
     MinVenta := H * 60 + M;
-    if (MinIni <= MinFin) and ((MinVenta < MinIni) or (MinVenta > MinFin)) then
+    if MinIni <= MinFin then
     begin
-      Result := False;
-      Exit;
+      if (MinVenta < MinIni) or (MinVenta > MinFin) then
+      begin
+        Result := False;
+        Exit;
+      end;
+    end
+    else
+    begin
+      if (MinVenta < MinIni) and (MinVenta > MinFin) then
+      begin
+        Result := False;
+        Exit;
+      end;
     end;
   end;
 end;
@@ -1094,7 +1298,7 @@ begin
       FMemVentas.Append;
       FMemVentas.FieldByName('Id').AsInteger := V.Id;
       FMemVentas.FieldByName('Posicion').AsInteger := V.Posicion;
-      FMemVentas.FieldByName('Manguera').AsString := 'M' + IntToStr(V.Manguera);
+      FMemVentas.FieldByName('Manguera').AsInteger := V.Manguera;
       FMemVentas.FieldByName('Combustible').AsString := V.CombustibleMostrar;
       FMemVentas.FieldByName('Tipo').AsString := V.TipoVentaTexto;
       FMemVentas.FieldByName('Preset').AsString := V.PresetTexto;
@@ -1143,6 +1347,7 @@ begin
     MostrarDetalleVenta(FMemVentas.FieldByName('Id').AsInteger)
   else
     MostrarDetalleVenta(0);
+  ActualizarKPIs;
 end;
 
 procedure TFrmPrincipal.PoblarGridResumen;
@@ -1192,6 +1397,7 @@ begin
     begin
       IncItem := TIncidencia(FResultado.Incidencias[I]);
       FMemIncidencias.Append;
+      FMemIncidencias.FieldByName('IdxInc').AsInteger := I;
       FMemIncidencias.FieldByName('Timestamp').AsString := IncItem.TimestampStr;
       FMemIncidencias.FieldByName('Severidad').AsString := IncItem.SeveridadTexto;
       FMemIncidencias.FieldByName('Tipo').AsString := IncItem.Tipo;
@@ -1301,6 +1507,7 @@ begin
   end;
 
   // Ficha lateral
+  FBtnCopiarFicha.Enabled := (V <> nil);
   FMemoFicha.Lines.BeginUpdate;
   try
     FMemoFicha.Lines.Clear;
@@ -1313,7 +1520,7 @@ begin
     FPnlFichaHdr.Caption := Format('  Ficha de Venta #%d - Posicion %.2d (%s)',
       [V.Id, V.Posicion, V.TipoVentaTexto]);
 
-    FMemoFicha.Lines.Add(Format('Posicion / Mang.: %.2d / M%d', [V.Posicion, V.Manguera]));
+    FMemoFicha.Lines.Add(Format('Posicion / Mang.: %.2d / %d', [V.Posicion, V.Manguera]));
     if V.CombustibleMostrar <> '-' then
       FMemoFicha.Lines.Add(Format('Combustible     : %s', [V.CombustibleMostrar]));
     FMemoFicha.Lines.Add(Format('Tipo de Venta   : %s', [V.TipoVentaTexto]));
@@ -1349,17 +1556,63 @@ begin
   end;
 end;
 
-procedure TFrmPrincipal.ActualizarKPIsYStatus;
-var
-  Dir, Pres, Alert, Resets: Integer;
+function TFrmPrincipal.HayFiltrosActivos: Boolean;
 begin
-  Dir := FResultado.ContarPorTipo(tvDirecta);
-  Pres := FResultado.ContarPorTipo(tvPresetImporte) + FResultado.ContarPorTipo(tvPresetLitros);
-  Alert := FResultado.ContarVentasConAlerta;
-  Resets := FResultado.ContarIncidenciasTipo('Reset');
+  Result :=
+    (CboPosicion.ItemIndex > 0) or
+    (CboTipo.ItemIndex > 0) or
+    ChkSoloAlertas.Checked or
+    (Trim(EdtHoraIni.Text) <> FHoraIniDef) or
+    (Trim(EdtHoraFin.Text) <> FHoraFinDef) or
+    FViewVentas.DataController.Filter.Active;
+end;
 
-  LblKPIs.Caption := Format('Ventas: %d  |  Directas: %d  |  Preset: %d  |  Alertas: %d  |  Resets: %d',
-    [FResultado.Ventas.Count, Dir, Pres, Alert, Resets]);
+procedure TFrmPrincipal.ActualizarKPIs;
+var
+  I, RecIdx, Visibles, Dir, Pres, Alert, Resets: Integer;
+  ColTipoIdx, ColAlertaIdx: Integer;
+  TipoStr, AlertaStr: string;
+begin
+  Visibles := FViewVentas.DataController.FilteredRecordCount;
+  Dir := 0;
+  Pres := 0;
+  Alert := 0;
+  ColTipoIdx := FViewVentas.GetColumnByFieldName('Tipo').Index;
+  ColAlertaIdx := FViewVentas.GetColumnByFieldName('Alertas').Index;
+
+  for I := 0 to Visibles - 1 do
+  begin
+    RecIdx := FViewVentas.DataController.FilteredRecordIndex[I];
+    TipoStr := VarToStr(FViewVentas.DataController.Values[RecIdx, ColTipoIdx]);
+    if TipoStr = 'Directa' then
+      Inc(Dir)
+    else
+      Inc(Pres);
+    AlertaStr := VarToStr(FViewVentas.DataController.Values[RecIdx, ColAlertaIdx]);
+    if (AlertaStr <> '') and (Pos('OK', AlertaStr) <> 1) then
+      Inc(Alert);
+  end;
+
+  Resets := FResultado.ContarIncidenciasTipo('Reset');
+  BtnLimpiarFiltros.Enabled := (FResultado.Ventas.Count > 0) and HayFiltrosActivos;
+
+  if (FResultado.Ventas.Count > 0) and (Visibles <> FResultado.Ventas.Count) then
+  begin
+    LblKPIs.Caption := Format('Ventas: %d / %d  |  Directas: %d  |  Preset: %d  |  Alertas: %d  |  Resets: %d',
+      [Visibles, FResultado.Ventas.Count, Dir, Pres, Alert, Resets]);
+    FTabVentas.Caption := Format('Ventas Detectadas (%d / %d)', [Visibles, FResultado.Ventas.Count]);
+  end
+  else
+  begin
+    LblKPIs.Caption := Format('Ventas: %d  |  Directas: %d  |  Preset: %d  |  Alertas: %d  |  Resets: %d',
+      [Visibles, Dir, Pres, Alert, Resets]);
+    FTabVentas.Caption := Format('Ventas Detectadas (%d)', [Visibles]);
+  end;
+end;
+
+procedure TFrmPrincipal.ActualizarKPIsYStatus;
+begin
+  ActualizarKPIs;
 
   StatusBar1.Panels[0].Text := 'Listo';
   if FOrigen.ArchivosIgnorados.Count > 0 then
@@ -1381,11 +1634,320 @@ begin
     StatusBar1.Panels[3].Text := FResultado.MarcaDetectada;
 end;
 
+procedure TFrmPrincipal.BtnLimpiarFiltrosClick(Sender: TObject);
+begin
+  if FResultado.Ventas.Count = 0 then
+    Exit;
+  FCargandoUI := True;
+  try
+    CboPosicion.ItemIndex := 0;
+    CboTipo.ItemIndex := 0;
+    ChkSoloAlertas.Checked := False;
+    EdtHoraIni.Text := FHoraIniDef;
+    EdtHoraFin.Text := FHoraFinDef;
+    FViewVentas.DataController.Filter.Clear;
+  finally
+    FCargandoUI := False;
+  end;
+  PoblarGridVentas;
+end;
+
+procedure TFrmPrincipal.GridVentasFilterChanged(Sender: TObject);
+begin
+  if FCargandoUI then
+    Exit;
+  ActualizarKPIs;
+  if FViewVentas.DataController.FilteredRecordCount = 0 then
+    MostrarDetalleVenta(0)
+  else if (FViewVentas.Controller.FocusedRecord <> nil) and
+          FViewVentas.Controller.FocusedRecord.IsData and
+          (not VarIsNull(FViewVentas.Controller.FocusedRecord.Values[0])) then
+    MostrarDetalleVenta(Integer(FViewVentas.Controller.FocusedRecord.Values[0]));
+end;
+
+procedure TFrmPrincipal.BtnCopiarFichaClick(Sender: TObject);
+begin
+  if Trim(FMemoFicha.Text) = '' then
+    Exit;
+  Clipboard.AsText := Trim(FPnlFichaHdr.Caption) + #13#10 +
+    StringOfChar('=', 39) + #13#10 + FMemoFicha.Text;
+  StatusBar1.Panels[0].Text := 'Ficha copiada al portapapeles';
+end;
+
+procedure TFrmPrincipal.CopiarTramasClick(Sender: TObject);
+begin
+  if Trim(FMemoTramas.Text) = '' then
+    Exit;
+  Clipboard.AsText := FMemoTramas.Text;
+  StatusBar1.Panels[0].Text := 'Tramas copiadas al portapapeles';
+end;
+
+function TFrmPrincipal.BuscarVentaParaIncidencia(AInc: TIncidencia): TVenta;
+var
+  I: Integer;
+  V, Mejor: TVenta;
+  Tol, Dist, MejorDist, IniV, FinV: TDateTime;
+begin
+  Result := nil;
+  if (AInc = nil) or (AInc.Posicion <= 0) then
+    Exit;
+
+  Tol := 10 / 86400; // 10 segundos de margen alrededor de la venta
+  Mejor := nil;
+  MejorDist := 120 / 86400; // Hasta 2 minutos de cercania como respaldo
+
+  for I := 0 to FResultado.Ventas.Count - 1 do
+  begin
+    V := TVenta(FResultado.Ventas[I]);
+    if V.Posicion <> AInc.Posicion then
+      Continue;
+
+    if (AInc.Timestamp > 0) and V.TieneInicio then
+    begin
+      IniV := V.HoraInicio;
+      if V.TieneFin then
+        FinV := V.HoraFin
+      else
+        FinV := IniV;
+      if (AInc.Timestamp >= IniV - Tol) and (AInc.Timestamp <= FinV + Tol) then
+      begin
+        Result := V;
+        Exit;
+      end;
+      Dist := Abs(AInc.Timestamp - IniV);
+      if Dist < MejorDist then
+      begin
+        MejorDist := Dist;
+        Mejor := V;
+      end;
+    end
+    else if (AInc.Archivo <> '') and SameText(V.ArchivoInicio, AInc.Archivo) and
+            (AInc.Linea >= V.LineaInicio) and (AInc.Linea <= V.LineaInicio + 500) then
+    begin
+      Result := V;
+      Exit;
+    end;
+  end;
+
+  Result := Mejor;
+end;
+
+procedure TFrmPrincipal.IncidenciasDblClick(Sender: TObject);
+var
+  Rec: TcxCustomGridRecord;
+  Idx: Integer;
+  IncItem: TIncidencia;
+  V: TVenta;
+begin
+  Rec := FViewIncidencias.Controller.FocusedRecord;
+  if (Rec = nil) or (not Rec.IsData) or FMemIncidencias.IsEmpty then
+    Exit;
+
+  Idx := FMemIncidencias.FieldByName('IdxInc').AsInteger;
+  if (Idx < 0) or (Idx >= FResultado.Incidencias.Count) then
+    Exit;
+
+  IncItem := TIncidencia(FResultado.Incidencias[Idx]);
+  V := BuscarVentaParaIncidencia(IncItem);
+  if V = nil then
+  begin
+    StatusBar1.Panels[0].Text := 'La incidencia no corresponde a una venta especifica';
+    Exit;
+  end;
+
+  FPageMain.ActivePage := FTabVentas;
+  if not FMemVentas.Locate('Id', V.Id, []) then
+  begin
+    BtnLimpiarFiltrosClick(nil);
+    FMemVentas.Locate('Id', V.Id, []);
+  end;
+  MostrarDetalleVenta(V.Id);
+  if FGridVentas.CanFocus then
+    FGridVentas.SetFocus;
+  StatusBar1.Panels[0].Text := Format('Venta #%d seleccionada desde incidencia', [V.Id]);
+end;
+
+function TFrmPrincipal.ObtenerRutaIni: string;
+var
+  DirAppData: string;
+begin
+  DirAppData := GetEnvironmentVariable('APPDATA');
+  if DirAppData <> '' then
+    Result := IncludeTrailingPathDelimiter(DirAppData) + 'IGAS\AnalizadorLogsDispensarios.ini'
+  else
+    Result := ExtractFilePath(ParamStr(0)) + 'AnalizadorLogsDispensarios.ini';
+end;
+
+procedure TFrmPrincipal.CargarPreferencias;
+var
+  Ini: TIniFile;
+  I: Integer;
+  Ruta: string;
+begin
+  FRecientes.Clear;
+  FUltimaCarpeta := '';
+  if not FileExists(ObtenerRutaIni) then
+  begin
+    ReconstruirMenuRecientes;
+    Exit;
+  end;
+
+  Ini := TIniFile.Create(ObtenerRutaIni);
+  try
+    FUltimaCarpeta := Ini.ReadString('General', 'UltimaCarpeta', '');
+    for I := 0 to 7 do
+    begin
+      Ruta := Trim(Ini.ReadString('Recientes', 'Item' + IntToStr(I), ''));
+      if (Ruta <> '') and (FileExists(Ruta) or DirectoryExists(Ruta)) and
+         (FRecientes.IndexOf(Ruta) < 0) then
+        FRecientes.Add(Ruta);
+    end;
+  finally
+    Ini.Free;
+  end;
+  ReconstruirMenuRecientes;
+end;
+
+procedure TFrmPrincipal.GuardarPreferencias;
+var
+  RutaIni, DirIni: string;
+  Ini: TIniFile;
+  I: Integer;
+begin
+  RutaIni := ObtenerRutaIni;
+  DirIni := ExtractFileDir(RutaIni);
+  if (DirIni <> '') and (not DirectoryExists(DirIni)) then
+    ForceDirectories(DirIni);
+
+  Ini := TIniFile.Create(RutaIni);
+  try
+    Ini.WriteString('General', 'UltimaCarpeta', FUltimaCarpeta);
+    Ini.EraseSection('Recientes');
+    for I := 0 to FRecientes.Count - 1 do
+      Ini.WriteString('Recientes', 'Item' + IntToStr(I), FRecientes[I]);
+  finally
+    Ini.Free;
+  end;
+end;
+
+procedure TFrmPrincipal.RegistrarOrigenReciente(const ARuta: string);
+var
+  R, Carp: string;
+  Idx: Integer;
+begin
+  R := ExcludeTrailingPathDelimiter(Trim(ARuta));
+  if R = '' then
+    Exit;
+
+  if DirectoryExists(R) then
+    Carp := R
+  else
+    Carp := ExtractFileDir(R);
+  if (Carp <> '') and DirectoryExists(Carp) then
+    FUltimaCarpeta := Carp;
+
+  Idx := FRecientes.IndexOf(R);
+  if Idx >= 0 then
+    FRecientes.Delete(Idx);
+  FRecientes.Insert(0, R);
+  while FRecientes.Count > 8 do
+    FRecientes.Delete(FRecientes.Count - 1);
+
+  GuardarPreferencias;
+  ReconstruirMenuRecientes;
+end;
+
+procedure TFrmPrincipal.ReconstruirMenuRecientes;
+var
+  I: Integer;
+  MI: TMenuItem;
+begin
+  if FPopRecientes = nil then
+    FPopRecientes := TPopupMenu.Create(Self);
+  FPopRecientes.Items.Clear;
+
+  for I := 0 to FRecientes.Count - 1 do
+  begin
+    MI := TMenuItem.Create(FPopRecientes);
+    MI.Caption := Format('&%d  %s', [I + 1, FRecientes[I]]);
+    MI.Tag := I;
+    MI.OnClick := MenuRecienteClick;
+    FPopRecientes.Items.Add(MI);
+  end;
+
+  if FRecientes.Count > 0 then
+  begin
+    MI := TMenuItem.Create(FPopRecientes);
+    MI.Caption := '-';
+    FPopRecientes.Items.Add(MI);
+
+    MI := TMenuItem.Create(FPopRecientes);
+    MI.Caption := 'Limpiar recientes';
+    MI.OnClick := MenuLimpiarRecientesClick;
+    FPopRecientes.Items.Add(MI);
+  end;
+
+  BtnRecientes.Enabled := (FRecientes.Count > 0);
+end;
+
+procedure TFrmPrincipal.MenuRecienteClick(Sender: TObject);
+var
+  Idx: Integer;
+  Lista: TStringList;
+begin
+  Idx := TMenuItem(Sender).Tag;
+  if (Idx < 0) or (Idx >= FRecientes.Count) then
+    Exit;
+  if (not FileExists(FRecientes[Idx])) and (not DirectoryExists(FRecientes[Idx])) then
+  begin
+    MessageDlg('La ruta ya no existe:' + #13#10 + FRecientes[Idx], mtWarning, [mbOK], 0);
+    FRecientes.Delete(Idx);
+    GuardarPreferencias;
+    ReconstruirMenuRecientes;
+    Exit;
+  end;
+  Lista := TStringList.Create;
+  try
+    Lista.Add(FRecientes[Idx]);
+    CargarListaRutas(Lista, True);
+  finally
+    Lista.Free;
+  end;
+end;
+
+procedure TFrmPrincipal.MenuLimpiarRecientesClick(Sender: TObject);
+begin
+  FRecientes.Clear;
+  GuardarPreferencias;
+  ReconstruirMenuRecientes;
+end;
+
 procedure TFrmPrincipal.FiltrosChange(Sender: TObject);
 begin
   if FCargandoUI or (FResultado.Ventas.Count = 0) then
     Exit;
   PoblarGridVentas;
+end;
+
+procedure TFrmPrincipal.HoraFiltroChange(Sender: TObject);
+var
+  MinTmp: Integer;
+  Txt: string;
+begin
+  if FCargandoUI or (FResultado.Ventas.Count = 0) then
+    Exit;
+  Txt := Trim(TEdit(Sender).Text);
+  if (Txt = '') or ((Length(Txt) = 5) and ParseHoraFiltro(Txt, MinTmp)) then
+    PoblarGridVentas;
+end;
+
+procedure TFrmPrincipal.HoraFiltroKeyPress(Sender: TObject; var Key: Char);
+begin
+  if Key = #13 then
+  begin
+    Key := #0;
+    FiltrosChange(Sender);
+  end;
 end;
 
 procedure TFrmPrincipal.VentasFocusedRecordChanged(
@@ -1395,6 +1957,8 @@ procedure TFrmPrincipal.VentasFocusedRecordChanged(
 var
   VId: Variant;
 begin
+  if (AFocusedRecord <> nil) and (AFocusedRecord is TcxGridFilterRow) then
+    Exit;
   if (AFocusedRecord = nil) or (not AFocusedRecord.IsData) then
   begin
     MostrarDetalleVenta(0);
