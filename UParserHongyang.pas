@@ -88,6 +88,7 @@ type
     function IniciarVenta(AMang: Integer; ATs: TDateTime; const ATsStr,
       AArchivo: string; ALinea: Integer; AIncompletaInicio: Boolean;
       const AEvidencia: string): TVenta;
+    procedure DescartarVentaVacia(AMang: Integer);
     procedure CerrarVenta(AMang: Integer; ATs: TDateTime; const ATsStr,
       ACierreTipo, AEvidencia, AArchivo: string; ALinea: Integer);
     procedure ProcesarEnvioE(ATs: TDateTime; const ATsStr, AResto,
@@ -110,6 +111,8 @@ type
       AArchivo: string; ALinea: Integer; const ALineaCompleta: string);
   protected
     procedure IniciarAnalisis; override;
+    procedure AlDetectarBrecha(ATsAnterior, ATsNuevo: TDateTime;
+      const AArchivoNuevo: string; ALinea: Integer); override;
     procedure ProcesarLinea(const AArchivo: string; ANumLinea: Integer;
       ATimestamp: TDateTime; const ATsStr, AResto, ALineaCompleta: string); override;
     procedure FinalizarAnalisis; override;
@@ -505,6 +508,52 @@ begin
   Result := V;
 end;
 
+procedure TParserHongyang.DescartarVentaVacia(AMang: Integer);
+var
+  V: TVenta;
+begin
+  if (AMang < 1) or (AMang > MAX_MANG_HY) then
+    Exit;
+  V := FMang[AMang].VentaActiva;
+  if V = nil then
+    Exit;
+  FMang[AMang].VentaActiva := nil;
+  FMang[AMang].EsperandoFinN := False;
+  FMang[AMang].HoraFinPendiente := 0;
+  FResultado.Ventas.Remove(V);
+end;
+
+procedure TParserHongyang.AlDetectarBrecha(ATsAnterior, ATsNuevo: TDateTime;
+  const AArchivoNuevo: string; ALinea: Integer);
+var
+  I: Integer;
+  BrechaSeg: Double;
+  V: TVenta;
+begin
+  inherited AlDetectarBrecha(ATsAnterior, ATsNuevo, AArchivoNuevo, ALinea);
+  BrechaSeg := (ATsNuevo - ATsAnterior) * 86400.0;
+  FEsperandoResp := False;
+  for I := 1 to MAX_MANG_HY do
+  begin
+    FMang[I].TieneUltTotal := False;
+    if BrechaSeg > 300.0 then
+    begin
+      V := FMang[I].VentaActiva;
+      if V <> nil then
+      begin
+        V.IncompletaFin := True;
+        CerrarVenta(I, ATsAnterior, '', 'Brecha en log',
+          'Brecha de ' + IntToStr(Round(BrechaSeg)) + 's entre archivos de log',
+          AArchivoNuevo, ALinea);
+      end;
+      FMang[I].Estatus := -1;
+      FMang[I].EsperandoFinN := False;
+      FMang[I].HoraFinPendiente := 0;
+      FMang[I].TieneAutorizadoPrevio := False;
+    end;
+  end;
+end;
+
 procedure TParserHongyang.CerrarVenta(AMang: Integer; ATs: TDateTime;
   const ATsStr, ACierreTipo, AEvidencia, AArchivo: string; ALinea: Integer);
 var
@@ -516,6 +565,14 @@ begin
   V := FMang[AMang].VentaActiva;
   if V = nil then
     Exit;
+
+  // Descartar descolgadas sin despacho (0 litros y $0.00) que no quedaron inconclusas
+  if (V.VolDisplay <= 0) and (V.Importe <= 0) and (not V.IncompletaFin) and
+     (ACierreTipo <> 'Brecha en log') and (ACierreTipo <> 'En curso al final del log') then
+  begin
+    DescartarVentaVacia(AMang);
+    Exit;
+  end;
 
   V.HoraFin := ATs;
   V.TieneFin := (ATs > 0);
@@ -626,7 +683,9 @@ begin
       FMang[Mang].Preset := FPos[PosNum].Preset;
       FPos[PosNum].Preset.Pendiente := False;
     end
-    else
+    else if (not FMang[Mang].Preset.Pendiente) or
+            ((ATs > 0) and (FMang[Mang].Preset.Ts > 0) and ((ATs - FMang[Mang].Preset.Ts) * 86400 > 15)) or
+            ((Ch = 'L') <> (FMang[Mang].Preset.Tipo = tvPresetLitros)) then
     begin
       // Preset enviado directo por protocolo sin linea OCC/OCL previa en el log
       FMang[Mang].Preset.Pendiente := True;
@@ -744,13 +803,22 @@ begin
       if FMang[AMang].VentaActiva = nil then
       begin
         V := IniciarVenta(AMang, ATs, ATsStr, AArchivo, ALinea, False, AResto);
+        V.VolDisplay := Vol;
+        V.Importe := Imp;
         V.AgregarTrama(AArchivo, ALinea, ATsStr + ' ' + AResto);
       end
       else
       begin
-        FMang[AMang].VentaActiva.AgregarCambioEstado(ATs, ATsStr,
+        V := FMang[AMang].VentaActiva;
+        if ((Vol > 0) or (Imp > 0)) and
+           ((Imp >= V.Importe) or (V.VolDisplay = 0)) then
+        begin
+          V.VolDisplay := Vol;
+          V.Importe := Imp;
+        end;
+        V.AgregarCambioEstado(ATs, ATsStr,
           NombreEstadoHY(EstAnt), NombreEstadoHY(5), AResto, AArchivo, ALinea);
-        FMang[AMang].VentaActiva.AgregarTrama(AArchivo, ALinea, ATsStr + ' ' + AResto);
+        V.AgregarTrama(AArchivo, ALinea, ATsStr + ' ' + AResto);
       end;
     end
     // Salida de Despachando u otro cambio durante venta activa
@@ -990,6 +1058,8 @@ begin
   end
   else
   begin
+    if Cant < 1 then
+      Cant := 9999.0;
     FPos[PosNum].Preset.Tipo := tvPresetImporte;
     FPos[PosNum].Preset.Valor := Cant;
     FPos[PosNum].Preset.Texto := Format('$%.2f', [Cant]);
@@ -1113,7 +1183,13 @@ begin
       Mang := StrToIntDef(Trim(Copy(AResto, P1 + 13, MaxInt)), 0);
       AsociarMangPos(Mang, PosNum, 0);
       if (Mang >= 1) and (Mang <= MAX_MANG_HY) and (FMang[Mang].VentaActiva <> nil) then
-        FMang[Mang].VentaActiva.AgregarTrama(AArchivo, ALinea, ALineaCompleta);
+      begin
+        if (FMang[Mang].VentaActiva.VolDisplay <= 0) and
+           (FMang[Mang].VentaActiva.Importe <= 0) then
+          DescartarVentaVacia(Mang)
+        else
+          FMang[Mang].VentaActiva.AgregarTrama(AArchivo, ALinea, ALineaCompleta);
+      end;
     end;
     Exit;
   end;

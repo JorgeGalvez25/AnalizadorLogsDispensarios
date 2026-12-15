@@ -6,6 +6,9 @@ uses
   Windows, SysUtils, Classes;
 
 type
+  TProgresoOrigenEvent = procedure(const AFase: string; Actual, Total: Integer;
+    const Detalle: string) of object;
+
   TInfoArchivoLog = class
   public
     RutaCompleta: string;
@@ -29,6 +32,9 @@ type
     FMarcaDetectada: string;
     FVersionDetectada: string;
     FTamanoTotalBytes: Int64;
+    FOnProgreso: TProgresoOrigenEvent;
+    procedure NotificarProgreso(const AFase: string; Actual, Total: Integer;
+      const Detalle: string);
     procedure LimpiarTemporal;
     procedure LimpiarListas;
     procedure RecolectarArchivosTxt(const ACarpeta: string);
@@ -57,6 +63,7 @@ type
     property MarcaDetectada: string read FMarcaDetectada;
     property VersionDetectada: string read FVersionDetectada;
     property TamanoTotalBytes: Int64 read FTamanoTotalBytes;
+    property OnProgreso: TProgresoOrigenEvent read FOnProgreso write FOnProgreso;
   end;
 
 function ParsearTimestampLog(const ALinea: string; out ATs: TDateTime;
@@ -253,7 +260,7 @@ begin
   if ModName = 'UIGASTEAM' then AMarca := 'TEAM'
   else if ModName = 'UIGASWAYNE' then AMarca := 'WAYNE'
   else if ModName = 'UIGASWAYNE2W' then AMarca := 'WAYNE2W'
-  else if ModName = 'UIGASGILBARCO' then AMarca := 'GILBARCO'
+  else if (ModName = 'UIGASGILBARCO') or (ModName = 'UIGASGILBARCO2W') then AMarca := 'GILBARCO2W'
   else if ModName = 'UIGASBENNETT' then AMarca := 'BENNETT'
   else if ModName = 'UIGASPAM' then AMarca := 'PAM'
   else if ModName = 'UIGASHONGYANG' then AMarca := 'HONGYANG'
@@ -281,7 +288,7 @@ var
 begin
   S := UpperCase(Trim(AMarca));
   Result := (S = 'WAYNE') or (S = 'BENNETT') or (S = 'TEAM') or
-            (S = 'PAM') or (S = 'HONGYANG') or (S = 'GILBARCO') or
+            (S = 'PAM') or (S = 'HONGYANG') or (S = 'GILBARCO2W') or
             (S = 'WAYNE2W');
 end;
 
@@ -318,6 +325,23 @@ begin
      (Copy(AResto, 1, 12) = 'FIN DE VENTA') or
      (Copy(AResto, 1, 8) = 'PosCiclo') then
     Result := True;
+end;
+
+function DetectarMarcaPorContenido(const AResto: string): string;
+begin
+  Result := '';
+  if (Copy(AResto, 1, 7) = 'E <STX>') or (Copy(AResto, 1, 7) = 'R <STX>') then
+    Result := 'WAYNE'
+  else if (Copy(AResto, 1, 2) = 'E ') and (Pos('  >>A', AResto) > 0) then
+    Result := 'HONGYANG'
+  else if (Copy(AResto, 1, 24) = 'Se solicito estatus Pos:') or
+          (Pos('Lee Venta Proc(6):', AResto) > 0) or
+          (Pos('Lee Venta Proc(8):', AResto) > 0) or
+          (Pos('FIN DE VENTA(6):', AResto) > 0) or
+          (Pos('FIN DE VENTA(8):', AResto) > 0) then
+    Result := 'GILBARCO2W'
+  else if (Copy(AResto, 1, 10) = 'PosCiclo: ') and (Pos('NumPaso: ', AResto) > 0) then
+    Result := 'WAYNE2W';
 end;
 
 { TOrigenLogs }
@@ -388,6 +412,13 @@ begin
   if (FCarpetaTemporal <> '') and DirectoryExists(FCarpetaTemporal) then
     BorrarCarpetaRecursiva(FCarpetaTemporal);
   FCarpetaTemporal := '';
+end;
+
+procedure TOrigenLogs.NotificarProgreso(const AFase: string; Actual, Total: Integer;
+  const Detalle: string);
+begin
+  if Assigned(FOnProgreso) then
+    FOnProgreso(AFase, Actual, Total, Detalle);
 end;
 
 procedure TOrigenLogs.RecolectarArchivosTxt(const ACarpeta: string);
@@ -493,6 +524,7 @@ begin
   for I := 0 to FArchivos.Count - 1 do
   begin
     Info := TInfoArchivoLog(FArchivos.Objects[I]);
+    NotificarProgreso('Preparando logs', I + 1, FArchivos.Count, Info.NombreArchivo);
     Info.ModuloDetectado := '';
     Info.MarcaDetectada := '';
     Info.VersionDetectada := '';
@@ -550,7 +582,15 @@ begin
             else if (Pos('Folio:', Resto) > 0) and (Pos('Comando:', Resto) > 0) then
               Inc(LineasComandos)
             else if EsLineaComunicacionDriver(Resto) then
+            begin
               Inc(LineasDriver);
+              if Info.MarcaDetectada = '' then
+              begin
+                M := DetectarMarcaPorContenido(Resto);
+                if M <> '' then
+                  Info.MarcaDetectada := M;
+              end;
+            end;
           end;
 
           if (Info.PrimerTimestamp > 0) and (Info.ModuloDetectado <> '') and
@@ -613,7 +653,12 @@ begin
       else if LineasDriver = 0 then
         Info.MotivoIgnorado := 'Sin tramas de comunicacion de dispensario'
       else
+      begin
         Info.Analizable := True;
+        if (FMarcaDetectada = '') and (Info.MarcaDetectada <> '') and
+           EsMarcaSoportada(Info.MarcaDetectada) then
+          FMarcaDetectada := Info.MarcaDetectada;
+      end;
     end;
   end;
 
@@ -654,6 +699,7 @@ var
   SI: TStartupInfo;
   PI: TProcessInformation;
   Cmd: string;
+  Paso: Integer;
 begin
   Result := False;
   AExitCode := 1;
@@ -669,7 +715,12 @@ begin
      nil, nil, SI, PI) then
   begin
     try
-      WaitForSingleObject(PI.hProcess, INFINITE);
+      Paso := 0;
+      while WaitForSingleObject(PI.hProcess, 80) = WAIT_TIMEOUT do
+      begin
+        Inc(Paso);
+        NotificarProgreso('Descomprimiendo archivo', Paso, 0, '');
+      end;
       GetExitCodeProcess(PI.hProcess, AExitCode);
       Result := True;
     finally
@@ -691,7 +742,7 @@ var
   OpenData: TRAROpenArchiveDataEx;
   HdrData: TRARHeaderDataEx;
   HArc: THandle;
-  RHCode, PFCode: Integer;
+  RHCode, PFCode, Cont: Integer;
 begin
   Result := False;
   AError := '';
@@ -728,10 +779,13 @@ begin
     end;
 
     try
+      Cont := 0;
       ZeroMemory(@HdrData, SizeOf(HdrData));
       RHCode := pReadHdr(HArc, @HdrData);
       while RHCode = 0 do
       begin
+        Inc(Cont);
+        NotificarProgreso('Descomprimiendo RAR', Cont, 0, ExtractFileName(StrPas(HdrData.FileName)));
         PFCode := pProc(HArc, RAR_EXTRACT, PAnsiChar(ADestino), nil);
         if PFCode <> 0 then
         begin

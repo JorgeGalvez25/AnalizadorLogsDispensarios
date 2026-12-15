@@ -24,6 +24,8 @@ type
   protected
     FResultado: TResultadoAnalisis;
     procedure IniciarAnalisis; virtual;
+    procedure AlDetectarBrecha(ATsAnterior, ATsNuevo: TDateTime;
+      const AArchivoNuevo: string; ALinea: Integer); virtual;
     procedure ProcesarLinea(const AArchivo: string; ANumLinea: Integer;
       ATimestamp: TDateTime; const ATsStr, AResto, ALineaCompleta: string); virtual; abstract;
     procedure FinalizarAnalisis; virtual;
@@ -73,7 +75,7 @@ begin
     mdTeam: Result := 'TEAM';
     mdPam: Result := 'PAM';
     mdHongyang: Result := 'HONGYANG';
-    mdGilbarco: Result := 'GILBARCO';
+    mdGilbarco: Result := 'GILBARCO2W';
     mdWayne2W: Result := 'WAYNE2W';
   else
     Result := 'Autodetectar';
@@ -90,7 +92,7 @@ begin
   else if S = 'TEAM' then Result := mdTeam
   else if S = 'PAM' then Result := mdPam
   else if S = 'HONGYANG' then Result := mdHongyang
-  else if S = 'GILBARCO' then Result := mdGilbarco
+  else if (S = 'GILBARCO2W') or (S = 'GILBARCO') then Result := mdGilbarco
   else if S = 'WAYNE2W' then Result := mdWayne2W
   else Result := mdAuto;
 end;
@@ -119,6 +121,12 @@ end;
 { TParserBase }
 
 procedure TParserBase.IniciarAnalisis;
+begin
+  // Override opcional
+end;
+
+procedure TParserBase.AlDetectarBrecha(ATsAnterior, ATsNuevo: TDateTime;
+  const AArchivoNuevo: string; ALinea: Integer);
 begin
   // Override opcional
 end;
@@ -197,7 +205,11 @@ begin
             if Ts <= CorteSolapamiento then
               Continue
             else
+            begin
               EnSolapamiento := False;
+              if (Ts - CorteSolapamiento) * 86400 > 10.0 then
+                AlDetectarBrecha(CorteSolapamiento, Ts, NombreArch, NumLinea);
+            end;
           end;
           if Ts > UltimoTs then
             UltimoTs := Ts;

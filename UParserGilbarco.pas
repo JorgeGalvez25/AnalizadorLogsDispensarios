@@ -68,6 +68,7 @@ type
     function IniciarVenta(APos: Integer; ATs: TDateTime; const ATsStr,
       AArchivo: string; ALinea: Integer; AIncompletaInicio: Boolean;
       const AEvidencia: string): TVenta;
+    procedure DescartarVentaVacia(APos: Integer);
     procedure CerrarVenta(APos: Integer; ATs: TDateTime; const ATsStr,
       ACierreTipo, AEvidencia, AArchivo: string; ALinea: Integer);
     procedure ProcesarEstatusDisp(ATs: TDateTime; const ATsStr, AResto,
@@ -84,6 +85,8 @@ type
       ALineaCompleta, AArchivo: string; ALinea: Integer);
   protected
     procedure IniciarAnalisis; override;
+    procedure AlDetectarBrecha(ATsAnterior, ATsNuevo: TDateTime;
+      const AArchivoNuevo: string; ALinea: Integer); override;
     procedure ProcesarLinea(const AArchivo: string; ANumLinea: Integer;
       ATimestamp: TDateTime; const ATsStr, AResto, ALineaCompleta: string); override;
     procedure FinalizarAnalisis; override;
@@ -100,7 +103,7 @@ uses
 
 function TParserGilbarco.NombreMarca: string;
 begin
-  Result := 'GILBARCO';
+  Result := 'GILBARCO2W';
 end;
 
 procedure TParserGilbarco.IniciarAnalisis;
@@ -261,10 +264,7 @@ begin
   V := TVenta.Create;
   V.Id := FContadorVentas;
   V.Posicion := APos;
-  if FPos[APos].Manguera in [1..MAX_MANG_GILBARCO] then
-    V.Manguera := FPos[APos].Manguera
-  else
-    V.Manguera := 0;
+  V.Manguera := 0;
   V.HoraInicio := ATs;
   V.TieneInicio := (ATs > 0);
   V.IncompletaInicio := AIncompletaInicio;
@@ -336,6 +336,55 @@ begin
   Result := V;
 end;
 
+procedure TParserGilbarco.DescartarVentaVacia(APos: Integer);
+var
+  V: TVenta;
+begin
+  if not (APos in [1..MAX_POS_GILBARCO]) then
+    Exit;
+  V := FPos[APos].VentaActiva;
+  if V = nil then
+    Exit;
+  FPos[APos].VentaActiva := nil;
+  FPos[APos].HoraFinPendiente := 0;
+  FPos[APos].Manguera := 0;
+  FResultado.Ventas.Remove(V);
+end;
+
+procedure TParserGilbarco.AlDetectarBrecha(ATsAnterior, ATsNuevo: TDateTime;
+  const AArchivoNuevo: string; ALinea: Integer);
+var
+  I, J: Integer;
+  BrechaSeg: Double;
+  V: TVenta;
+begin
+  inherited AlDetectarBrecha(ATsAnterior, ATsNuevo, AArchivoNuevo, ALinea);
+  BrechaSeg := (ATsNuevo - ATsAnterior) * 86400.0;
+  for I := 1 to MAX_POS_GILBARCO do
+  begin
+    for J := 1 to MAX_MANG_GILBARCO do
+    begin
+      FPos[I].TieneUltTotal[J] := False;
+      FPos[I].TieneSnapTotalIni[J] := False;
+    end;
+    if BrechaSeg > 300.0 then
+    begin
+      V := FPos[I].VentaActiva;
+      if V <> nil then
+      begin
+        V.IncompletaFin := True;
+        CerrarVenta(I, ATsAnterior, '', 'Brecha en log',
+          'Brecha de ' + IntToStr(Round(BrechaSeg)) + 's entre archivos de log',
+          AArchivoNuevo, ALinea);
+      end;
+      FPos[I].Estatus := -1;
+      FPos[I].HoraFinPendiente := 0;
+      FPos[I].TieneLlamandoPrevio := False;
+      FPos[I].TieneAutorizadoPrevio := False;
+    end;
+  end;
+end;
+
 procedure TParserGilbarco.CerrarVenta(APos: Integer; ATs: TDateTime;
   const ATsStr, ACierreTipo, AEvidencia, AArchivo: string; ALinea: Integer);
 var
@@ -346,6 +395,14 @@ begin
   V := FPos[APos].VentaActiva;
   if V = nil then
     Exit;
+
+  // Descartar descolgadas sin despacho (0 litros y $0.00) que no quedaron inconclusas
+  if (V.VolDisplay <= 0) and (V.Importe <= 0) and (not V.IncompletaFin) and
+     (ACierreTipo <> 'Brecha en log') and (ACierreTipo <> 'En curso al final del log') then
+  begin
+    DescartarVentaVacia(APos);
+    Exit;
+  end;
 
   V.HoraFin := ATs;
   V.TieneFin := (ATs > 0);
@@ -359,6 +416,7 @@ begin
   FPos[APos].UltimaVentaCerrada := V;
   FPos[APos].HoraUltimaVentaCerrada := ATs;
   FPos[APos].VentaCerradaSlotTot := 0;
+  FPos[APos].Manguera := 0;
   FPos[APos].VentaActiva := nil;
   FPos[APos].HoraFinPendiente := 0;
 end;
@@ -770,6 +828,8 @@ begin
   FPos[PosNum].PresetDetalle := AResto;
   if EsLitros then
   begin
+    if Cant < 0.10 then
+      Cant := 999;
     FPos[PosNum].PresetTipo := tvPresetLitros;
     FPos[PosNum].PresetValor := Cant;
     FPos[PosNum].PresetTexto := Format('%.3f L', [Cant]);
@@ -785,6 +845,7 @@ begin
     // En UIGASGILBARCO, OCC con importe < 0.50 autoriza sin prefijar (directa)
     FPos[PosNum].PresetTipo := tvDirecta;
     FPos[PosNum].PresetValor := 0;
+    FPos[PosNum].PresetComb := 0;
     FPos[PosNum].PresetTexto := '-';
   end;
 end;
@@ -847,6 +908,7 @@ begin
         FUltCmdTipo := gctFinVenta;
         FUltCmdPos := PosNum;
         FUltCmdTs := ATimestamp;
+        FPos[PosNum].Manguera := 0;
         if FPos[PosNum].VentaActiva <> nil then
           FPos[PosNum].VentaActiva.AgregarTrama(AArchivo, ANumLinea, ALineaCompleta);
       end;
@@ -930,8 +992,9 @@ begin
     Exit;
   end;
 
-  // 5. Envio serial crudo "E <ch> - <Hex>.<xNPos>" (para ubicar posicion en LRC/ETX)
-  if (Length(AResto) >= 6) and (AResto[1] = 'E') and (AResto[2] = ' ') then
+  // 5. Envio serial crudo "E <ch> - <Hex>.<xNPos>" o continuacion " - <Hex>.<xNPos>" (cuando <ch> es LF en Pos 10)
+  if ((Length(AResto) >= 6) and (AResto[1] = 'E') and (AResto[2] = ' ')) or
+     (Copy(AResto, 1, 3) = ' - ') then
   begin
     P := Pos(' - ', AResto);
     if P > 0 then
@@ -949,6 +1012,47 @@ begin
           FUltSerialTs := ATimestamp;
         end;
       end;
+    end;
+    Exit;
+  end;
+
+  // 5b. Eventos de autorizacion y control FLUACT propios de Gilbarco 2W
+  if Copy(AResto, 1, 24) = 'Se autorizo preset Pos: ' then
+  begin
+    PosNum := ExtraerEnteroDespuesDe(AResto, 'Pos: ');
+    if PosNum in [1..MAX_POS_GILBARCO] then
+    begin
+      if FPos[PosNum].VentaActiva = nil then
+      begin
+        FPos[PosNum].TieneAutorizadoPrevio := True;
+        FPos[PosNum].HoraAutorizado := ATimestamp;
+        FPos[PosNum].TsStrAutorizado := ATsStr;
+        FPos[PosNum].EvidenciaAutorizado := AResto;
+        FPos[PosNum].ArchivoAutorizado := AArchivo;
+        FPos[PosNum].LineaAutorizado := ANumLinea;
+      end
+      else
+      begin
+        FPos[PosNum].VentaActiva.AgregarComando(ATimestamp, ATsStr,
+          'Autorizacion', AResto, AArchivo, ANumLinea);
+        FPos[PosNum].VentaActiva.AgregarTrama(AArchivo, ANumLinea, ALineaCompleta);
+      end;
+    end;
+    Exit;
+  end;
+
+  if (Copy(AResto, 1, 25) = 'Preset especial Posicion ') or
+     (Copy(AResto, 1, 21) = 'Reaplica FLUACT Pos: ') or
+     (Copy(AResto, 1, 31) = 'Se detuvo despacho fluact Pos: ') then
+  begin
+    PosNum := ExtraerEnteroDespuesDe(AResto, 'Posicion ');
+    if PosNum = 0 then
+      PosNum := ExtraerEnteroDespuesDe(AResto, 'Pos: ');
+    if (PosNum in [1..MAX_POS_GILBARCO]) and (FPos[PosNum].VentaActiva <> nil) then
+    begin
+      FPos[PosNum].VentaActiva.AgregarComando(ATimestamp, ATsStr,
+        'FLUACT', AResto, AArchivo, ANumLinea);
+      FPos[PosNum].VentaActiva.AgregarTrama(AArchivo, ANumLinea, ALineaCompleta);
     end;
     Exit;
   end;
@@ -1032,12 +1136,24 @@ begin
   if Copy(AResto, 1, 28) = 'Sin respuesta de estatus Pos' then
   begin
     PosNum := ExtraerEnteroDespuesDe(AResto, 'Pos ');
-    RegistrarIncidencia(ATimestamp, ATsStr, PosNum, 'Sin Respuesta Estatus',
-      siAdvertencia, AResto, AArchivo, ANumLinea);
-    if (PosNum in [1..MAX_POS_GILBARCO]) and (FPos[PosNum].VentaActiva <> nil) then
+    NPos := ExtraerEnteroDespuesDe(AResto, '(');
+    if NPos >= 2 then
     begin
-      FPos[PosNum].VentaActiva.HuboSinCom := True;
-      FPos[PosNum].VentaActiva.AgregarTrama(AArchivo, ANumLinea, ALineaCompleta);
+      RegistrarIncidencia(ATimestamp, ATsStr, PosNum, 'Sin Respuesta Estatus',
+        siAdvertencia, AResto, AArchivo, ANumLinea);
+      if (PosNum in [1..MAX_POS_GILBARCO]) and (FPos[PosNum].VentaActiva <> nil) then
+      begin
+        FPos[PosNum].VentaActiva.HuboSinCom := True;
+        FPos[PosNum].VentaActiva.AgregarTrama(AArchivo, ANumLinea, ALineaCompleta);
+      end;
+    end
+    else
+    begin
+      // Primer reintento puntual: registrar como info sin marcar perdida de comunicacion en la venta
+      RegistrarIncidencia(ATimestamp, ATsStr, PosNum, 'Sin Respuesta Estatus',
+        siInfo, AResto, AArchivo, ANumLinea);
+      if (PosNum in [1..MAX_POS_GILBARCO]) and (FPos[PosNum].VentaActiva <> nil) then
+        FPos[PosNum].VentaActiva.AgregarTrama(AArchivo, ANumLinea, ALineaCompleta);
     end;
     Exit;
   end;

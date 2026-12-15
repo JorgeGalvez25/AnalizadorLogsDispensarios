@@ -40,6 +40,7 @@ type
     PresetDetalle: string;
     VentaActiva: TVenta;
     EsperandoAFinal: Boolean;
+    HuboBrechaEnVenta: Boolean;
     HoraFinPendiente: TDateTime;
     UltimaVentaCerrada: TVenta;
     HoraUltimaVentaCerrada: TDateTime;
@@ -61,6 +62,7 @@ type
     function IniciarVenta(APos: Integer; ATs: TDateTime; const ATsStr,
       AArchivo: string; ALinea: Integer; AIncompletaInicio: Boolean;
       const AEvidencia: string): TVenta;
+    procedure DescartarVentaVacia(APos: Integer);
     procedure CerrarVenta(APos: Integer; ATs: TDateTime; const ATsStr,
       ACierreTipo, AEvidencia, AArchivo: string; ALinea: Integer);
     procedure ProcesarVectorB(ATs: TDateTime; const ATsStr, APayload, AResto,
@@ -81,6 +83,8 @@ type
       AArchivo: string; ALinea: Integer);
   protected
     procedure IniciarAnalisis; override;
+    procedure AlDetectarBrecha(ATsAnterior, ATsNuevo: TDateTime;
+      const AArchivoNuevo: string; ALinea: Integer); override;
     procedure ProcesarLinea(const AArchivo: string; ANumLinea: Integer;
       ATimestamp: TDateTime; const ATsStr, AResto, ALineaCompleta: string); override;
     procedure FinalizarAnalisis; override;
@@ -139,6 +143,7 @@ begin
     FPos[I].PresetDetalle := '';
     FPos[I].VentaActiva := nil;
     FPos[I].EsperandoAFinal := False;
+    FPos[I].HuboBrechaEnVenta := False;
     FPos[I].HoraFinPendiente := 0;
     FPos[I].UltimaVentaCerrada := nil;
     FPos[I].HoraUltimaVentaCerrada := 0;
@@ -299,10 +304,14 @@ begin
       V.TipoVentaTexto, FPos[APos].PresetDetalle,
       FPos[APos].PresetArchivo, FPos[APos].PresetLinea);
     FPos[APos].PresetPendiente := False;
+    FPos[APos].PresetValor := 0;
     FPos[APos].PresetComb := 0;
   end
   else
   begin
+    FPos[APos].PresetPendiente := False;
+    FPos[APos].PresetValor := 0;
+    FPos[APos].PresetComb := 0;
     V.TipoVenta := tvDirecta;
     V.PresetTexto := '-';
   end;
@@ -383,9 +392,63 @@ begin
 
   FPos[APos].VentaActiva := V;
   FPos[APos].EsperandoAFinal := False;
+  FPos[APos].HuboBrechaEnVenta := False;
   FPos[APos].HoraFinPendiente := 0;
   FResultado.Ventas.Add(V);
   Result := V;
+end;
+
+procedure TParserWayne.DescartarVentaVacia(APos: Integer);
+var
+  V: TVenta;
+begin
+  if not (APos in [1..MAX_POS_WAYNE]) then
+    Exit;
+  V := FPos[APos].VentaActiva;
+  if V = nil then
+    Exit;
+  FPos[APos].VentaActiva := nil;
+  FPos[APos].EsperandoAFinal := False;
+  FPos[APos].HuboBrechaEnVenta := False;
+  FPos[APos].HoraFinPendiente := 0;
+  FResultado.Ventas.Remove(V);
+end;
+
+procedure TParserWayne.AlDetectarBrecha(ATsAnterior, ATsNuevo: TDateTime;
+  const AArchivoNuevo: string; ALinea: Integer);
+var
+  I, J: Integer;
+  BrechaSeg: Double;
+  V: TVenta;
+begin
+  inherited AlDetectarBrecha(ATsAnterior, ATsNuevo, AArchivoNuevo, ALinea);
+  BrechaSeg := (ATsNuevo - ATsAnterior) * 86400.0;
+  for I := 1 to MAX_POS_WAYNE do
+  begin
+    // Invalidar totalizadores previos tras hueco en los logs
+    for J := 1 to MAX_MANG_WAYNE do
+      FPos[I].TieneUltTotal[J] := False;
+
+    if BrechaSeg > 300.0 then
+    begin
+      V := FPos[I].VentaActiva;
+      if V <> nil then
+      begin
+        V.IncompletaFin := True;
+        CerrarVenta(I, ATsAnterior, '', 'Brecha en log',
+          'Brecha de ' + IntToStr(Round(BrechaSeg)) + 's entre archivos de log',
+          AArchivoNuevo, ALinea);
+      end;
+      FPos[I].Estatus := -1;
+      FPos[I].EsperandoAFinal := False;
+      FPos[I].HuboBrechaEnVenta := False;
+      FPos[I].HoraFinPendiente := 0;
+      FPos[I].TieneLlamandoPrevio := False;
+      FPos[I].TieneAutorizadoPrevio := False;
+    end
+    else if FPos[I].VentaActiva <> nil then
+      FPos[I].HuboBrechaEnVenta := True;
+  end;
 end;
 
 procedure TParserWayne.CerrarVenta(APos: Integer; ATs: TDateTime;
@@ -400,6 +463,14 @@ begin
   if V = nil then
     Exit;
 
+  // Descartar descolgadas sin despacho (0 litros y $0.00) que no quedaron inconclusas
+  if (V.VolDisplay <= 0) and (V.Importe <= 0) and (not V.IncompletaFin) and
+     (ACierreTipo <> 'Brecha en log') and (ACierreTipo <> 'En curso al final del log') then
+  begin
+    DescartarVentaVacia(APos);
+    Exit;
+  end;
+
   V.HoraFin := ATs;
   V.TieneFin := (ATs > 0);
   V.CierreTipo := ACierreTipo;
@@ -413,10 +484,14 @@ begin
   V.AgregarCambioEstado(ATs, ATsStr, NombreEstadoWayne(EstOrigen),
     'Cierre (' + ACierreTipo + ')', AEvidencia, AArchivo, ALinea);
 
+  if (ACierreTipo = 'Cambio Estado') and (V.Manguera in [1..MAX_MANG_WAYNE]) then
+    FPos[APos].TieneUltTotal[V.Manguera] := False;
+
   FPos[APos].UltimaVentaCerrada := V;
   FPos[APos].HoraUltimaVentaCerrada := ATs;
   FPos[APos].VentaActiva := nil;
   FPos[APos].EsperandoAFinal := False;
+  FPos[APos].HuboBrechaEnVenta := False;
   FPos[APos].HoraFinPendiente := 0;
 end;
 
@@ -576,9 +651,9 @@ begin
           if EstAnt = 3 then
             CerrarVenta(PosIdx, ATs, ATsStr, 'Fin de Venta (3->1)',
               APayload, AArchivo, ALinea)
-          else if EstAnt in [2, 8] then
+          else
           begin
-            // En modo no-Normal puede pasar 2 -> 1 y luego llega una ultima trama A
+            // Esperar posible trama A final al regresar a Disponible desde otro estado
             FPos[PosIdx].EsperandoAFinal := True;
             FPos[PosIdx].HoraFinPendiente := ATs;
           end;
@@ -653,7 +728,12 @@ begin
     else
       Break;
   end;
-  Prec := ParseFloatInv(SPre, 0) / 1000.0;
+  if Length(SPre) >= 6 then
+    Prec := ParseFloatInv(SPre, 0) / 10000.0
+  else if Length(SPre) = 5 then
+    Prec := ParseFloatInv(SPre, 0) / 1000.0
+  else
+    Prec := ParseFloatInv(SPre, 0) / 100.0;
 
   // Escala de importe: estandar /1000, Fusion V3 o AjusteImporte /100, ajuste /10000
   Imp := ImpRaw / 1000.0;
@@ -669,6 +749,20 @@ begin
   end;
 
   V := FPos[PosNum].VentaActiva;
+  // Si hubo brecha en el log y el volumen/importe retrocedio, la venta previa cerro en la brecha
+  if (V <> nil) and FPos[PosNum].HuboBrechaEnVenta then
+  begin
+    FPos[PosNum].HuboBrechaEnVenta := False;
+    if ((V.VolDisplay > 0) and (Vol < V.VolDisplay - 0.05)) or
+       ((V.Importe > 0) and (Imp < V.Importe - 0.5)) then
+    begin
+      V.IncompletaFin := True;
+      CerrarVenta(PosNum, ATs, ATsStr, 'Brecha en log',
+        'Lectura A reiniciada tras brecha en log (' + APayload + ')', AArchivo, ALinea);
+      V := nil;
+    end;
+  end;
+
   if (V = nil) and (FPos[PosNum].Estatus = 2) and ((Vol > 0) or (Imp > 0)) then
     V := IniciarVenta(PosNum, ATs, ATsStr, AArchivo, ALinea, True,
       'Lectura A con venta en curso');
@@ -692,11 +786,28 @@ begin
 
     if Mang in [1..MAX_MANG_WAYNE] then
     begin
-      V.Manguera := Mang;
-      if (not V.TieneTotalInicial) and FPos[PosNum].TieneUltTotal[Mang] then
+      if (V.Manguera <> Mang) and (not V.TieneTotalFinal) then
       begin
-        V.TotalInicial := FPos[PosNum].UltTotal[Mang];
-        V.TieneTotalInicial := True;
+        V.Manguera := Mang;
+        if FPos[PosNum].TieneUltTotal[Mang] then
+        begin
+          V.TotalInicial := FPos[PosNum].UltTotal[Mang];
+          V.TieneTotalInicial := True;
+        end
+        else
+        begin
+          V.TotalInicial := 0;
+          V.TieneTotalInicial := False;
+        end;
+      end
+      else
+      begin
+        V.Manguera := Mang;
+        if (not V.TieneTotalInicial) and FPos[PosNum].TieneUltTotal[Mang] then
+        begin
+          V.TotalInicial := FPos[PosNum].UltTotal[Mang];
+          V.TieneTotalInicial := True;
+        end;
       end;
     end;
 
@@ -776,14 +887,18 @@ begin
     Exit;
 
   CmdChar := APayload[1];
-  if Length(APayload) >= 3 then
+  PosNum := 0;
+  if CmdChar in ['A', 'C', 'P', 'E', 'G', 'R', 'S', 'h', 'k', 'g', 's'] then
   begin
-    PosNum := StrToIntDef(Copy(APayload, 2, 2), 0);
-    if PosNum in [1..MAX_POS_WAYNE] then
-      FUltimaPosCmd := PosNum;
+    if Length(APayload) >= 3 then
+    begin
+      PosNum := StrToIntDef(Copy(APayload, 2, 2), 0);
+      if PosNum in [1..MAX_POS_WAYNE] then
+        FUltimaPosCmd := PosNum;
+    end;
   end
-  else
-    PosNum := 0;
+  else if CmdChar in ['B', 'N', 'a', 'l'] then
+    FUltimaPosCmd := 0;
 
   // P<pos2><0=imp|1=lit><nivel><val8><mang>: Preset enviado a consola (respaldo si no hubo OCC/OCL)
   if (CmdChar = 'P') and (Length(APayload) >= 13) and (PosNum in [1..MAX_POS_WAYNE]) then
@@ -791,6 +906,7 @@ begin
     if not FPos[PosNum].PresetPendiente then
     begin
       FPos[PosNum].PresetPendiente := True;
+      FPos[PosNum].PresetValor := ParseFloatInv(Copy(APayload, 6, 8), 0) / 100.0;
       FPos[PosNum].PresetComb := 0;
       FPos[PosNum].PresetTs := ATs;
       FPos[PosNum].PresetTsStr := ATsStr;
@@ -800,12 +916,18 @@ begin
       if APayload[4] = '1' then
       begin
         FPos[PosNum].PresetTipo := tvPresetLitros;
-        FPos[PosNum].PresetTexto := 'Preset L (P)';
+        if FPos[PosNum].PresetValor > 0 then
+          FPos[PosNum].PresetTexto := Format('%.2f L', [FPos[PosNum].PresetValor])
+        else
+          FPos[PosNum].PresetTexto := 'Preset L (P)';
       end
       else
       begin
         FPos[PosNum].PresetTipo := tvPresetImporte;
-        FPos[PosNum].PresetTexto := 'Preset $ (P)';
+        if FPos[PosNum].PresetValor > 0 then
+          FPos[PosNum].PresetTexto := Format('$%.2f', [FPos[PosNum].PresetValor])
+        else
+          FPos[PosNum].PresetTexto := 'Preset $ (P)';
       end;
     end;
     Exit;
@@ -858,6 +980,19 @@ begin
       FPos[PosNum].VentaActiva.AgregarComando(ATs, ATsStr,
         'Autorizar (S)', APayload, AArchivo, ALinea);
       FPos[PosNum].VentaActiva.AgregarTrama(AArchivo, ALinea, ATsStr + ' ' + AResto);
+    end
+    else if not FPos[PosNum].PresetPendiente then
+    begin
+      FPos[PosNum].PresetPendiente := True;
+      FPos[PosNum].PresetTipo := tvDirecta;
+      FPos[PosNum].PresetValor := 0;
+      FPos[PosNum].PresetComb := 0;
+      FPos[PosNum].PresetTexto := '-';
+      FPos[PosNum].PresetTs := ATs;
+      FPos[PosNum].PresetTsStr := ATsStr;
+      FPos[PosNum].PresetArchivo := AArchivo;
+      FPos[PosNum].PresetLinea := ALinea;
+      FPos[PosNum].PresetDetalle := AResto;
     end;
     Exit;
   end;
@@ -882,6 +1017,8 @@ begin
     if not SameText(Resp, 'OK') then
     begin
       FPos[PosNum].PresetPendiente := False;
+      FPos[PosNum].PresetValor := 0;
+      FPos[PosNum].PresetComb := 0;
       RegistrarIncidencia(ATs, ATsStr, PosNum, 'Preset Rechazado',
         siAdvertencia, AResto, AArchivo, ALinea);
     end;
@@ -919,8 +1056,9 @@ end;
 procedure TParserWayne.ProcesarTotalOpenGas(ATs: TDateTime; const ATsStr,
   AResto, AArchivo: string; ALinea: Integer);
 var
-  PosNum, PResp: Integer;
-  Resp: string;
+  PosNum, PResp, I, MangIdx, PBar: Integer;
+  Resp, Payload, Tok: string;
+  Vol: Double;
   V: TVenta;
 begin
   PosNum := StrToIntDef(ExtraerToken(AResto, 2), 0);
@@ -943,6 +1081,39 @@ begin
     V.AgregarComando(ATs, ATsStr, 'TOTAL OpenGas',
       'TOTAL ' + IntToStr(PosNum) + ' -> ' + Resp, AArchivo, ALinea);
     V.AgregarTrama(AArchivo, ALinea, ATsStr + ' ' + AResto);
+  end;
+
+  // Sembrar totalizadores de mangueras que aun no tengan valor tras inicio o brecha
+  if (Copy(Resp, 1, 2) = 'OK') and (Pos('|', Resp) > 0) then
+  begin
+    Payload := Copy(Resp, 3, MaxInt);
+    I := 0;
+    while (Payload <> '') and (I < MAX_MANG_WAYNE * 2) do
+    begin
+      PBar := Pos('|', Payload);
+      if PBar > 0 then
+      begin
+        Tok := Copy(Payload, 1, PBar - 1);
+        Delete(Payload, 1, PBar);
+      end
+      else
+      begin
+        Tok := Payload;
+        Payload := '';
+      end;
+      if (I mod 2) = 0 then
+      begin
+        MangIdx := (I div 2) + 1;
+        Vol := ParseFloatInv(Tok, 0);
+        if (MangIdx in [1..MAX_MANG_WAYNE]) and (Vol > 0) and
+           (not FPos[PosNum].TieneUltTotal[MangIdx]) then
+        begin
+          FPos[PosNum].UltTotal[MangIdx] := Vol;
+          FPos[PosNum].TieneUltTotal[MangIdx] := True;
+        end;
+      end;
+      Inc(I);
+    end;
   end;
 end;
 
@@ -1036,8 +1207,8 @@ begin
       begin
         PosNum := 0;
         if (Length(Payload) >= 3) and (Payload[1] in ['A', 'C']) then
-          PosNum := StrToIntDef(Copy(Payload, 2, 2), 0);
-        if not (PosNum in [1..MAX_POS_WAYNE]) then
+          PosNum := StrToIntDef(Copy(Payload, 2, 2), 0)
+        else if (Length(Payload) >= 1) and not (Payload[1] in ['B', 'l', 'N', 'a']) then
           PosNum := FUltimaPosCmd;
         RegistrarIncidencia(ATimestamp, ATsStr, PosNum, 'Error Checksum',
           siAdvertencia, 'BCC invalido en trama recibida: ' + AResto, AArchivo, ANumLinea);
@@ -1164,7 +1335,11 @@ begin
     if P > 0 then
       PosNum := StrToIntDef(ExtraerToken(Copy(AResto, P + 5, 10), 1), 0);
     if PosNum in [1..MAX_POS_WAYNE] then
+    begin
       FPos[PosNum].PresetPendiente := False;
+      FPos[PosNum].PresetValor := 0;
+      FPos[PosNum].PresetComb := 0;
+    end;
     RegistrarIncidencia(ATimestamp, ATsStr, PosNum, 'Preset Rechazado',
       siError, AResto, AArchivo, ANumLinea);
     Exit;
